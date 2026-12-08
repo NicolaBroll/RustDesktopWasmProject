@@ -224,14 +224,14 @@ impl Registry {
         self.add(
             "index.stage_lines",
             "Stage the chosen lines",
-            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "context"?: n (of that diff)}"#,
+            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "context"?: n (of that diff), "whitespace"?: "show" (a diff with whitespace ignored is refused)}"#,
             Write,
             stage::index_stage_lines,
         );
         self.add(
             "index.unstage_lines",
             "Unstage the chosen lines",
-            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.index), "context"?: n (of that diff)}"#,
+            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.index), "context"?: n (of that diff), "whitespace"?: "show" (a diff with whitespace ignored is refused)}"#,
             Write,
             stage::index_unstage_lines,
         );
@@ -252,7 +252,7 @@ impl Registry {
         self.add(
             "worktree.discard_lines",
             "Discard the chosen unstaged lines",
-            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "context"?: n (of that diff), "confirm": true}"#,
+            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "context"?: n (of that diff), "whitespace"?: "show" (a diff with whitespace ignored is refused), "confirm": true}"#,
             Write,
             discard::worktree_discard_lines,
         );

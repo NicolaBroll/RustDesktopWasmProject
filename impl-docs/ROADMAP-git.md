@@ -1192,8 +1192,9 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   the `partial` of the answer (`DiffDoc::partial`, `lines::Partial::WhitespaceIgnored`); the line
   commands are sent with the context and the digest of the diff shown. Tests in
   `crates/ui/src/diff_options_tests.rs`, `lines.rs`, `diff.rs`, `settings.rs`; tried on Xvfb at
-  1200x760 and 760x520, in English and Italian. The `safety-reviewer` review of the line commands
-  is still to be done.
+  1200x760 and 760x520, in English and Italian. `safety-reviewer` review of the line commands: nothing
+  blocking; from it, the reason `engine-lines-context-mismatch` when git places a change on other
+  lines without context (repeated lines) and two more integration tests.
 - **Goal:** a reindented file is unreadable and three lines of context are sometimes too few.
   - `diff.worktree`, `diff.index`, `diff.commit`, `diff.range` get `"whitespace"?: "show"
     (default) | "ignore_change" (`-b`) | "ignore_all" (`-w`)` and `"context"?: number (default 3,

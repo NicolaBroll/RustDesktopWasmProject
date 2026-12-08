@@ -780,3 +780,58 @@ fn a_file_changed_after_the_read_is_stale_with_another_context() {
         }
     }
 }
+
+/// A hunk without context that only removes (`@@ -5 +4,0 @@`) stages like the default diff.
+#[test]
+fn stage_a_removal_alone_read_without_context() {
+    let base = numbered(1..=30);
+    let without: String =
+        base.lines()
+            .filter(|l| *l != "line 5")
+            .fold(String::new(), |mut s, l| {
+                s.push_str(l);
+                s.push('\n');
+                s
+            });
+    assert_ne!(without, base);
+    let repo = repo_with(base.as_bytes(), base.as_bytes(), without.as_bytes());
+    let (r, mut s) = open(&repo);
+    let (file, digest) = seen(&r, &mut s, "diff.worktree", Some(0));
+    assert!(
+        file.hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .all(|l| l.kind == LineKind::Removed),
+        "{file:?}"
+    );
+    let params = Lines::Stage.params(&file.line_refs(), &digest, Some(0));
+    run(&r, &mut s, "index.stage_lines", params);
+    assert_eq!(blob(&repo, "", F), without.as_bytes());
+}
+
+/// In a run of equal lines git may place the same change on other lines without context than
+/// with the standard one: the command then refuses, says why and writes nothing. If this git
+/// places it on the same lines, the lines are staged.
+#[test]
+fn a_change_placed_elsewhere_without_context_is_refused_with_its_reason() {
+    let base = "x\n".repeat(2000);
+    let more = "x\n".repeat(2001);
+    let repo = repo_with(base.as_bytes(), base.as_bytes(), more.as_bytes());
+    let (r, mut s) = open(&repo);
+    let (file, digest) = seen(&r, &mut s, "diff.worktree", Some(0));
+    let before = state(&repo);
+    let params = Lines::Stage.params(&file.line_refs(), &digest, Some(0));
+    match r.run("index.stage_lines", &mut s, params) {
+        Ok(_) => assert_eq!(blob(&repo, "", F), more.as_bytes()),
+        Err(EngineError::StaleDiff { reason, .. }) => {
+            assert_eq!(reason.key(), "engine-lines-context-mismatch");
+            assert_eq!(state(&repo), before);
+        }
+        Err(other) => panic!("{other}"),
+    }
+    // With the default context the same change is staged.
+    let (file, digest) = seen(&r, &mut s, "diff.worktree", None);
+    let params = Lines::Stage.params(&file.line_refs(), &digest, None);
+    run(&r, &mut s, "index.stage_lines", params);
+    assert_eq!(blob(&repo, "", F), more.as_bytes());
+}

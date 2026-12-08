@@ -74,7 +74,10 @@ two diffs with the same digest on purpose.
   `worktree.discard_lines`): (1) reread the diff with the context given and check the digest
   against it; (2) if the context is not 3, read the diff **with the standard three lines** too
   and check that it describes the same change (same paths, kind, modes, ids and the same changed
-  lines, numbers and bytes; otherwise the file changed between the two reads: `StaleDiff`); (3)
+  lines, numbers and bytes; otherwise `StaleDiff` with the reason `engine-lines-context-mismatch`:
+  the file changed between the two reads, or git placed the same change on other lines with that
+  context — seen with context 0 in a run of equal lines, where the caller reads the diff again with
+  the default context); (3)
   build the patch from the standard diff. The `LineRef`s are line numbers in the two files, so
   they pick the same changed lines whatever the context: the patch, its anchoring and the result
   of the strict applier are byte for byte those of the same selection with context 3. A

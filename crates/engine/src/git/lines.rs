@@ -269,9 +269,11 @@ fn reread_file<R: GitRead + ?Sized>(
     let standard = repo.diff_with(spec, DiffOptions::default())?;
     let file = pick_file(&standard, path, no_file())?;
     if !same_change(seen, file) {
+        // Either the file changed between the two reads, or git placed the same change elsewhere
+        // with this context (`--unified=0` in a run of equal lines): the reason says both.
         return Err(EngineError::StaleDiff {
             path: path.to_string(),
-            reason: msg!("engine-lines-diff-changed"),
+            reason: msg!("engine-lines-context-mismatch", context = context),
         });
     }
     Ok(file.clone())

@@ -70,11 +70,16 @@ impl Screen {
     }
 
     fn with(opener: MemoryOpener, repo: Option<&str>) -> Self {
+        Self::on(Arc::new(Inline), opener, repo)
+    }
+
+    /// [`Screen::with`] on `platform`.
+    fn on(platform: Arc<dyn Platform>, opener: MemoryOpener, repo: Option<&str>) -> Self {
         let ctx = egui::Context::default();
         crate::icons::install(&ctx);
         crate::theme::install_text_styles(&ctx);
         let app = App::restore(
-            Arc::new(Inline),
+            platform,
             Arc::new(opener),
             Arc::new(|| {}),
             Saved::default(),
@@ -2268,3 +2273,274 @@ fn a_failure_for_a_missing_identity_opens_the_settings() {
 
 #[path = "diff_options_tests.rs"]
 mod diff_options;
+
+/// The colour the last frame painted `text` in: the first section of a text shape whose text
+/// is exactly it.
+fn colour_of(screen: &Screen, text: &str) -> Option<egui::Color32> {
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+            egui::Shape::Text(shape) => {
+                let job = &shape.galley.job;
+                job.sections
+                    .iter()
+                    .find(|s| job.text.get(s.byte_range.start.0..s.byte_range.end.0) == Some(text))
+                    .map(|s| s.format.color)
+            }
+            _ => None,
+        }
+    }
+    screen.picture.iter().find_map(|c| find(&c.shape, text))
+}
+
+/// S67: the code of a diff (unified and side by side) and of a blame is coloured by the
+/// language of the file name, once the job has run; "Colour the code in diffs" off, it is
+/// plain again.
+#[test]
+fn diff_and_blame_code_is_coloured_unless_turned_off() {
+    use crate::file::{Action as F, Mode};
+    use crate::syntax::Class;
+    let mut screen = sample();
+    let dark = screen.ctx.global_style().visuals.dark_mode;
+    let text = screen.ctx.global_style().visuals.text_color();
+    let comment = crate::theme::code(Class::Comment, dark);
+    screen.act(A::Select(0));
+    let commit = DiffTarget::commit(oid(12), "src/bin/app.rs".into());
+    screen.shows(
+        A::Diff(crate::diff::Action::Open(commit)),
+        &["// last change: commit 12"],
+    );
+    assert_eq!(
+        colour_of(&screen, "// last change: commit 12"),
+        Some(comment)
+    );
+    screen.app.settings.diff_split = true;
+    screen.frames(2);
+    assert_eq!(
+        colour_of(&screen, "// last change: commit 12"),
+        Some(comment)
+    );
+    screen.app.settings.colour_code = false;
+    screen.frames(2);
+    assert_eq!(colour_of(&screen, "// last change: commit 12"), Some(text));
+    screen.app.settings.diff_split = false;
+    screen.act(A::Diff(crate::diff::Action::Close));
+
+    // Off, nothing is coloured: the blame opens plain and is coloured when turned on.
+    screen.shows(
+        A::File(F::Open {
+            path: "README.md".into(),
+            rev: None,
+            mode: Mode::Blame,
+        }),
+        &["# README"],
+    );
+    assert_eq!(colour_of(&screen, "# README"), Some(text));
+    screen.app.settings.colour_code = true;
+    screen.frames(2);
+    let keyword = crate::theme::code(Class::Keyword, dark);
+    assert_eq!(colour_of(&screen, "# README"), Some(keyword));
+}
+
+/// S67: the "Colour the code in diffs" checkbox of Settings → General changes the setting.
+#[test]
+fn the_colour_code_setting_is_in_general() {
+    let mut screen = sample();
+    let painted = screen.act(A::Settings(settings::Action::Open));
+    assert_shows(&painted, &["Colour the code in diffs"]);
+    screen.click_on(&painted, "Colour the code in diffs", Primary);
+    assert!(!screen.app.settings.colour_code);
+}
+
+/// The jobs run on threads, as on the desktop: a frame does not wait for them.
+struct Threads;
+
+impl Platform for Threads {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+    fn pick_folder(&self, on_done: project_engine::OnPicked) {
+        on_done(Ok(None));
+    }
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+        drop(std::thread::spawn(job));
+    }
+}
+
+/// S67 frame budget, on the 10 000-line diffs of Q41 (run in release:
+/// `cargo test --release -p project-ui frame_budget -- --ignored --nocapture`). The diff is
+/// put in the view as its job would, then the view scrolls a page per frame, unified and side
+/// by side, while the colours are computed on a thread and after: every frame is timed.
+#[test]
+#[ignore = "a measure: run in release"]
+fn frame_budget_of_coloured_10_000_line_diffs() {
+    use crate::diff::{DiffDoc, DiffState};
+    use project_domain::{ByteText, Diff, FileDiff, Hunk, Line, LineKind};
+    use std::time::{Duration, Instant};
+
+    let code = |i: usize, side: &str| {
+        format!("    let value_{i} = compute(&input[{i}], \"{side} {i}\", 0x{i:x}); // step {i}")
+    };
+    let words = |i: usize, side: &str| {
+        (0..390)
+            .map(|w| format!("w{}", (w * 7 + i) % 97))
+            .collect::<Vec<_>>()
+            .join(" ")
+            + side
+    };
+    type Text<'a> = &'a dyn Fn(usize, &str) -> String;
+    let cases: [(&str, Text<'_>); 2] = [
+        ("10 000 pairs of code lines", &code),
+        ("10 000 pairs of long lines (~390 words)", &words),
+    ];
+    for (name, text) in cases {
+        let mut lines = Vec::new();
+        for i in 0..10_000u32 {
+            let n = i as usize;
+            lines.push(Line {
+                kind: LineKind::Removed,
+                old_line: Some(i + 1),
+                new_line: None,
+                content: ByteText::from(text(n, "old").as_str()),
+                no_newline: false,
+            });
+        }
+        for i in 0..10_000u32 {
+            let n = i as usize;
+            lines.push(Line {
+                kind: LineKind::Added,
+                old_line: None,
+                new_line: Some(i + 1),
+                content: ByteText::from(text(n, "new").as_str()),
+                no_newline: false,
+            });
+        }
+        let path: RepoPath = "src/big.rs".into();
+        let file = FileDiff {
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_count: 10_000,
+                new_start: 1,
+                new_count: 10_000,
+                section: ByteText::from(""),
+                lines,
+            }],
+            old_path: path.clone(),
+            new_path: path.clone(),
+            change: Change::Modified,
+            similarity: None,
+            old_mode: Some(0o100644),
+            new_mode: Some(0o100644),
+            old_oid: Some(oid(1)),
+            new_oid: Some(oid(2)),
+            binary: false,
+        };
+        let built = Instant::now();
+        let doc = DiffDoc::new(Diff { files: vec![file] }, &path);
+        let build = built.elapsed();
+
+        let mut opener = MemoryOpener::new();
+        opener.insert(PATH, MemoryBackend::sample());
+        let mut screen = Screen::on(Arc::new(Threads), opener, Some(PATH));
+        let start = Instant::now();
+        while screen.tab().repo.is_none() && start.elapsed() < Duration::from_secs(10) {
+            screen.frames(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        screen.frames(3);
+        for split in [false, true] {
+            screen.app.settings.diff_split = split;
+            let target = DiffTarget::commit(oid(12), path.clone());
+            let tab = &mut screen.app.tabs[screen.app.active];
+            let diff: &mut DiffState = &mut tab.repo.as_mut().unwrap().diff;
+            let seq = diff.open(target).unwrap();
+            assert!(diff.receive(seq, Ok(doc.clone())));
+            let colours = doc.colours()[0].clone();
+            let mut while_colouring = Vec::new();
+            let mut after = Vec::new();
+            let page = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Page,
+                delta: egui::vec2(0.0, -1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let started = Instant::now();
+            // Each side's lines, the context ones twice: here there are none.
+            let bytes: usize = doc.diff.files[0].hunks[0]
+                .lines
+                .iter()
+                .map(|l| l.content.as_bytes().len())
+                .sum();
+            let has_job = bytes <= crate::syntax::MAX_TEXT_BYTES;
+            for frame in 0.. {
+                let ready = colours.is_ready();
+                let events = vec![
+                    egui::Event::PointerMoved(egui::pos2(900.0, 400.0)),
+                    page.clone(),
+                ];
+                let t = Instant::now();
+                screen.frame(events);
+                let took = t.elapsed();
+                if ready {
+                    after.push(took)
+                } else {
+                    while_colouring.push(took)
+                }
+                let waited = started.elapsed() > Duration::from_secs(120);
+                let enough = if has_job {
+                    ready && after.len() >= 100
+                } else {
+                    frame >= 200
+                };
+                if enough || waited {
+                    break;
+                }
+                // About 60 frames a second, as a window would ask for them while scrolling.
+                std::thread::sleep(Duration::from_millis(16).saturating_sub(took));
+            }
+            let coloured_in = colours.is_ready().then(|| started.elapsed());
+            let stats = |v: &mut Vec<Duration>| {
+                v.sort();
+                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+                match (v.first(), v.last()) {
+                    (Some(_), Some(max)) => format!(
+                        "{} frames, median {:.2} ms, max {:.2} ms",
+                        v.len(),
+                        ms(v[v.len() / 2]),
+                        ms(*max)
+                    ),
+                    _ => "no frames".to_owned(),
+                }
+            };
+            let max = while_colouring
+                .iter()
+                .chain(&after)
+                .max()
+                .copied()
+                .unwrap_or_default();
+            println!(
+                "{name}, {}: build {:.0} ms; while colouring: {}; after: {}; coloured: {}",
+                if split { "side by side" } else { "unified" },
+                build.as_secs_f64() * 1000.0,
+                stats(&mut while_colouring),
+                stats(&mut after),
+                coloured_in.map_or(
+                    if has_job {
+                        "not yet"
+                    } else {
+                        "plain (over the limits)"
+                    }
+                    .to_owned(),
+                    |d| format!("after {:.0} ms", d.as_secs_f64() * 1000.0)
+                ),
+            );
+            if !cfg!(debug_assertions) {
+                assert!(
+                    max < Duration::from_millis(16),
+                    "{name}: a frame took {max:?}"
+                );
+            }
+        }
+    }
+}

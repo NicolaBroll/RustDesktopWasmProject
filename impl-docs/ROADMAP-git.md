@@ -1218,7 +1218,32 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   CI green.
 
 ### S67 — Syntax colouring in the diff
-- [ ] **Agent:** `egui-ui`
+- [x] **Agent:** `egui-ui`
+- **Done:** `syntect` 5.3 with `default-features = false`, features `default-syntaxes` and
+  `regex-fancy` (the Sublime grammars bundled in the crate, the pure-Rust `fancy-regex`: no
+  oniguruma, no C; no themes, YAML or plist). New crates: `syntect`, `fancy-regex`, `bit-set`,
+  `bit-vec` (MIT or MIT/Apache-2.0) and `bincode` 1.3.3 (MIT), which `syntect` always needs to
+  read its grammar dump and which has an "unmaintained" advisory (RUSTSEC-2025-0141, no
+  vulnerability): `cargo deny` needs a decision on it (not run here). Release binary 29.54 →
+  31.52 MB (stripped 21.76 → 23.29 MB, +1.5 MB); window on screen after 105 ms before and 99 ms
+  after (median of 9 on Xvfb): the grammars load in the first colouring job (1 ms, then each
+  grammar compiles its regexes on first use). `crates/ui/src/syntax.rs`: the language from the
+  file name (whole name, then extension), a synthetic theme that maps the scopes to six classes
+  (keyword, string, comment, constant, function, type) coloured by `theme::code` for each theme;
+  `Colours`, a slot filled line by line by a job (`Colours::job`, started by
+  `Tab::start_colouring` on the tab shown through `Executor::spawn_view_job`), rows plain until
+  their line is coloured, a frame asked every 100 ms, the job stops when its document is
+  dropped. Each side of a hunk is its own sequence from a fresh state (context lines keep the
+  new side's colours); blame and the three conflict panes one sequence each. Lines over 1 000
+  bytes and documents over 2 MiB stay plain. Settings → General "Colour the code in diffs"
+  (`colour_code`, on by default, also for saves from before). The dark word-diff tint went from
+  alpha 110 to 80 (text on a changed word was 3.9:1, now 4.7:1); `code_colours_read_on_the_diff_backgrounds`
+  checks every class at 4.5:1 on the panel, added and removed lines, blame bands and conflict
+  panes, and 3:1 on a changed word, in both themes. Frame budget
+  (`frame_budget_of_coloured_10_000_line_diffs`, ignored, release, a page scrolled per frame):
+  10 000 pairs of code lines max 11.6 ms while colouring (median 0.8 ms; coloured in ~6.5 s),
+  6 ms after; the 10 000 pairs of long lines of Q41 stay plain, max 10.3 ms. Speed: about
+  4 000 lines a second (`colouring_speed`). Screenshots `target/shots/s67-*.png`.
 - **Goal:** diffs are one colour per line kind. Colour the code by language (from the file name)
   in the unified and side-by-side diff, in the blame and in the conflict editor's read-only
   panes. Library chosen in the step after measuring (candidate: `syntect` with the pure-Rust

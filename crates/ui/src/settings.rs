@@ -376,7 +376,7 @@ impl From<Context> for u32 {
 }
 
 /// What survives between launches; missing fields take their default.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
     pub theme: Theme,
@@ -398,6 +398,26 @@ pub(crate) struct Settings {
     pub diff_whitespace: Whitespace,
     /// The context lines of the diffs.
     pub diff_context: Context,
+    /// "Colour the code in diffs" (S67): diff, blame and conflict panes coloured by language.
+    pub colour_code: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            language: Language::default(),
+            diff_split: false,
+            fetch_minutes: FetchInterval::default(),
+            scale: Scale::default(),
+            dates: DateFormat::default(),
+            skip_detach_confirm: false,
+            editor: String::new(),
+            diff_whitespace: Whitespace::default(),
+            diff_context: Context::default(),
+            colour_code: true,
+        }
+    }
 }
 
 /// The settings the diff view draws: its layout and the options chosen in its menu.
@@ -407,6 +427,8 @@ pub(crate) struct DiffPrefs {
     pub split: bool,
     pub whitespace: Whitespace,
     pub context: Context,
+    /// The code is coloured by language (S67).
+    pub colour: bool,
 }
 
 /// One setting changed, from the window, the theme menu or the diff view.
@@ -426,6 +448,8 @@ pub(crate) enum Change {
     DiffWhitespace(Whitespace),
     /// The context lines of the diffs (the diff's options menu).
     DiffContext(Context),
+    /// "Colour the code in diffs" on or off.
+    ColourCode(bool),
 }
 
 impl Settings {
@@ -449,6 +473,7 @@ impl Settings {
             editor: String::new(),
             diff_whitespace: Whitespace::default(),
             diff_context: Context::default(),
+            colour_code: true,
         }
     }
 
@@ -458,6 +483,7 @@ impl Settings {
             split: self.diff_split,
             whitespace: self.diff_whitespace,
             context: self.diff_context,
+            colour: self.colour_code,
         }
     }
 
@@ -481,6 +507,7 @@ impl Settings {
             Change::Editor(editor) => self.editor = editor,
             Change::DiffWhitespace(whitespace) => self.diff_whitespace = whitespace,
             Change::DiffContext(context) => self.diff_context = context,
+            Change::ColourCode(on) => self.colour_code = on,
         }
     }
 
@@ -535,11 +562,12 @@ mod tests {
             editor: "code -g '{file}'".to_owned(),
             diff_whitespace: Whitespace::IgnoreAll,
             diff_context: Context::WholeFile,
+            colour_code: false,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(
             json,
-            r#"{"theme":"dark","language":"it","diff_split":true,"fetch_minutes":15,"scale":120,"dates":"relative","skip_detach_confirm":true,"editor":"code -g '{file}'","diff_whitespace":"ignore_all","diff_context":100000}"#
+            r#"{"theme":"dark","language":"it","diff_split":true,"fetch_minutes":15,"scale":120,"dates":"relative","skip_detach_confirm":true,"editor":"code -g '{file}'","diff_whitespace":"ignore_all","diff_context":100000,"colour_code":false}"#
         );
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
     }
@@ -572,6 +600,22 @@ mod tests {
             serde_json::from_str::<Settings>("{}").unwrap(),
             Settings::default()
         );
+    }
+
+    /// S67: "Colour the code in diffs" is on by default, in a save from before it too; turned
+    /// off it stays off, and the diff view reads it from the prefs.
+    #[test]
+    fn colour_code_is_on_by_default_and_saved() {
+        assert!(Settings::default().colour_code);
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(old.colour_code, "a save from before S67");
+        assert!(old.diff_prefs().colour);
+        let mut settings = Settings::default();
+        settings.change(Change::ColourCode(false));
+        assert!(!settings.diff_prefs().colour);
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!back.colour_code);
     }
 
     /// S66: the diff options are saved by name and number; a value this version does not know

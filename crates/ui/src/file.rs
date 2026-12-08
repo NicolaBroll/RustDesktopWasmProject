@@ -13,6 +13,7 @@
 //!   selecting an entry opens `diff.commit` of that commit for the entry's path.
 
 use crate::diff::{DiffTarget, MAX_LINE_COLS, number_width};
+use crate::syntax::Colours;
 use crate::{Done, Request, Tab, Ticket};
 use project_domain::{Blame, BlameLine, Change, FileLogEntry, Oid, RepoPath};
 use project_engine::{FileBlameParams, FileLogParams, FileLogResult};
@@ -92,10 +93,13 @@ pub struct BlameDoc {
     pub number_width: usize,
     /// Columns of the widest line (at most [`MAX_LINE_COLS`]).
     pub max_cols: usize,
+    /// The code colours of the lines (S67), filled off the UI thread.
+    pub colours: Colours,
 }
 
 impl BlameDoc {
-    pub fn new(blame: Blame) -> Self {
+    /// The blame of the file at `path`.
+    pub fn new(blame: Blame, path: &RepoPath) -> Self {
         let runs = runs(&blame.lines);
         let mut run_of_line = Vec::with_capacity(blame.lines.len());
         for (index, run) in runs.iter().enumerate() {
@@ -113,7 +117,15 @@ impl BlameDoc {
             .unwrap_or(0)
             .min(MAX_LINE_COLS);
         let number_width = number_width(u32::try_from(blame.lines.len()).unwrap_or(u32::MAX));
+        let colours = Colours::of_file(
+            &path.to_string_lossy(),
+            blame
+                .lines
+                .iter()
+                .map(|l| l.text.to_string_lossy().into_owned()),
+        );
         Self {
+            colours,
             blame,
             runs,
             run_of_line,
@@ -385,8 +397,10 @@ impl FileBox {
         };
         if view.blame_job.is_some_and(|j| j.seq == seq) {
             view.blame_job = None;
-            let doc =
-                result.and_then(|value| crate::decode::<Blame>(BLAME, value).map(BlameDoc::new));
+            let path = &view.path;
+            let doc = result.and_then(|value| {
+                crate::decode::<Blame>(BLAME, value).map(|blame| BlameDoc::new(blame, path))
+            });
             view.blame = Some(doc);
             return true;
         }

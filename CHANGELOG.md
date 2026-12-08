@@ -16,6 +16,13 @@ All notable changes to BinariGit. The format follows
   the buttons say to show whitespace first. `diff.worktree`, `diff.index`, `diff.commit` and
   `diff.range` take `"whitespace"` and `"context"`; `index.stage_lines`, `index.unstage_lines`
   and `worktree.discard_lines` take the `"context"` of the diff the lines were chosen in.
+- Code colours: diffs (unified and side by side), blame and the three versions of the conflict
+  editor colour the code by the language of the file name (keywords, strings, comments,
+  constants, functions, types), in colours that read on the added and removed lines in both
+  themes. Colouring runs in the background: rows appear plain and take their colours a moment
+  later; very large files and very long lines stay plain. Settings → General → "Colour the code
+  in diffs" turns it off. In the dark theme the changed words of a line are a little less
+  bright, so their text reads better.
 
 ## [0.12.0] - 2026-11-19
 

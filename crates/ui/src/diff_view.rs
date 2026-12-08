@@ -8,6 +8,7 @@ use crate::diff::{
 use crate::icons;
 use crate::lines::{self, LineButtons, LineSelection, Partial};
 use crate::settings;
+use crate::syntax::{self, Span, Tint};
 use crate::{Action, Drag};
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use project_domain::{Change, LineKind};
@@ -129,10 +130,11 @@ pub(crate) fn diff_panel(
         }
         Pane::Loaded(_, doc) => {
             if let Some(state) = &state {
+                let colour = lines_ui.prefs.colour;
                 if split {
-                    split_view(ui, doc, state.buttons, actions);
+                    split_view(ui, doc, state.buttons, colour, actions);
                 } else {
-                    rows(ui, doc, state, actions);
+                    rows(ui, doc, state, colour, actions);
                 }
             }
         }
@@ -431,32 +433,22 @@ struct Style {
     selected_bg: Color32,
     selected_bar: Color32,
     hover_bg: Color32,
+    /// The theme is dark: the code colours (S67) are its own.
+    dark: bool,
+    /// "Colour the code in diffs" is on.
+    colour: bool,
     /// Width of the number column (two numbers and the sign).
     gutter_w: f32,
     number_w: usize,
 }
 
 impl Style {
-    fn new(ui: &Ui, doc: &DiffDoc) -> Self {
+    fn new(ui: &Ui, doc: &DiffDoc, colour: bool) -> Self {
         let mono = crate::theme::mono();
         let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&mono, '0'));
         let dark = ui.visuals().dark_mode;
         let alpha = |r, g, b, a| Color32::from_rgba_unmultiplied(r, g, b, a);
-        let (added_bg, removed_bg, added_gutter, removed_gutter) = if dark {
-            (
-                alpha(0x2e, 0xa0, 0x43, 46),
-                alpha(0xf8, 0x51, 0x49, 46),
-                alpha(0x2e, 0xa0, 0x43, 90),
-                alpha(0xf8, 0x51, 0x49, 90),
-            )
-        } else {
-            (
-                alpha(0x2d, 0xa4, 0x4e, 40),
-                alpha(0xf0, 0x40, 0x40, 36),
-                alpha(0x2d, 0xa4, 0x4e, 80),
-                alpha(0xf0, 0x40, 0x40, 72),
-            )
-        };
+        let tints = crate::theme::diff_tints(dark);
         let number_w = doc.number_width;
         // `old new +`, with margins.
         let gutter_w = (2 * number_w + 2) as f32 * char_w + 4.0 * PAD;
@@ -467,12 +459,14 @@ impl Style {
             text: ui.visuals().text_color(),
             weak: ui.visuals().weak_text_color(),
             strong: ui.visuals().strong_text_color(),
-            added_bg,
-            removed_bg,
-            added_gutter,
-            removed_gutter,
-            added_word: alpha(0x2e, 0xa0, 0x43, if dark { 110 } else { 90 }),
-            removed_word: alpha(0xf8, 0x51, 0x49, if dark { 110 } else { 80 }),
+            added_bg: tints.added,
+            removed_bg: tints.removed,
+            added_gutter: tints.added_gutter,
+            removed_gutter: tints.removed_gutter,
+            added_word: tints.added_word,
+            removed_word: tints.removed_word,
+            dark,
+            colour,
             hunk_bg: alpha(0x4c, 0x9a, 0xf0, if dark { 34 } else { 28 }),
             hunk_text: if dark {
                 Color32::from_rgb(0x8c, 0xb8, 0xf0)
@@ -504,8 +498,14 @@ impl Style {
 
 /// The diff rows, virtualized: only the visible ones are drawn, even with thousands of
 /// rows. The text scrolls horizontally; the line numbers stay fixed on the left.
-fn rows(ui: &mut Ui, doc: &DiffDoc, state: &LineState<'_>, actions: &mut Vec<Action>) {
-    let style = Style::new(ui, doc);
+fn rows(
+    ui: &mut Ui,
+    doc: &DiffDoc,
+    state: &LineState<'_>,
+    colour: bool,
+    actions: &mut Vec<Action>,
+) {
+    let style = Style::new(ui, doc, colour);
     let buttons = state.buttons;
     let selectable_lines = buttons.is_some();
     let (pointer, down) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
@@ -743,6 +743,7 @@ fn paint_row(
             paint_text(
                 painter,
                 &line.content.to_string_lossy(),
+                doc.code(*f, *h, *l),
                 pos2(text_x, mid),
                 style,
             );
@@ -786,32 +787,71 @@ fn paint_row(
 }
 
 /// The content of a row, with expanded tabs, dim control characters and the cut sign
-/// if it is too long.
-fn paint_text(painter: &egui::Painter, content: &str, at: egui::Pos2, style: &Style) {
+/// if it is too long; with `code` (its colours, S67) and colouring on, each run in its colour.
+fn paint_text(
+    painter: &egui::Painter,
+    content: &str,
+    code: Option<&[Span]>,
+    at: egui::Pos2,
+    style: &Style,
+) {
+    let colours = CodeColours {
+        text: style.text,
+        weak: style.weak,
+        dark: style.dark,
+    };
+    let code = code.filter(|_| style.colour).unwrap_or_default();
+    let job = line_job(content, code, &style.mono, colours);
+    let galley = painter.layout_job(job);
+    let top = at.y - galley.size().y / 2.0;
+    painter.galley(pos2(at.x, top), galley, style.text);
+}
+
+/// The colours a line of code is drawn with.
+#[derive(Clone, Copy)]
+pub(crate) struct CodeColours {
+    pub text: Color32,
+    pub weak: Color32,
+    /// The theme is dark ([`crate::theme::code`]).
+    pub dark: bool,
+}
+
+/// The text of a line of code as [`display_line`] shows it, in `font`: plain text, weak control
+/// characters and cut sign, and the runs of `code` in their colours. For the diff, the blame and
+/// the conflict panes.
+pub(crate) fn line_job(
+    content: &str,
+    code: &[Span],
+    font: &FontId,
+    colours: CodeColours,
+) -> egui::text::LayoutJob {
     let shown = display_line(content);
     let format = |color| egui::TextFormat {
-        font_id: style.mono.clone(),
+        font_id: font.clone(),
         color,
         ..Default::default()
     };
     let mut job = egui::text::LayoutJob::default();
-    for (text, special) in &shown.spans {
-        job.append(
-            text,
-            0.0,
-            format(if *special { style.weak } else { style.text }),
-        );
+    for (text, tint) in syntax::pieces(&shown, code) {
+        let color = match tint {
+            Tint::Plain => colours.text,
+            Tint::Weak => colours.weak,
+            Tint::Code(class) => crate::theme::code(class, colours.dark),
+        };
+        job.append(text, 0.0, format(color));
     }
     if shown.cut > 0 {
         job.append(
             &tr!("diff-line-cut", n = shown.cut),
             0.0,
-            format(style.weak),
+            format(colours.weak),
         );
     }
-    let galley = painter.layout_job(job);
-    let top = at.y - galley.size().y / 2.0;
-    painter.galley(pos2(at.x, top), galley, style.text);
+    if job.sections.is_empty() {
+        // An empty line is still a row of the font's height (a label of the conflict panes).
+        job.append("", 0.0, format(colours.text));
+    }
+    job
 }
 
 /// The background of the changed words (`columns`) of a line whose text starts at `text_x`.
@@ -835,8 +875,14 @@ fn paint_words(
 /// The side by side view: the old file on the left, the new one on the right, each line next
 /// to the one that replaces it. The text is cut at the middle (no horizontal scroll); the hunks
 /// keep their button, the rows are selected in the unified view.
-fn split_view(ui: &mut Ui, doc: &DiffDoc, buttons: Option<LineButtons>, actions: &mut Vec<Action>) {
-    let style = Style::new(ui, doc);
+fn split_view(
+    ui: &mut Ui,
+    doc: &DiffDoc,
+    buttons: Option<LineButtons>,
+    colour: bool,
+    actions: &mut Vec<Action>,
+) {
+    let style = Style::new(ui, doc, colour);
     egui::ScrollArea::vertical()
         .id_salt("diff-split")
         .auto_shrink(false)
@@ -939,6 +985,7 @@ fn paint_side(
     paint_text(
         &painter,
         &line.content.to_string_lossy(),
+        doc.code(f, h, l),
         pos2(text_x, mid),
         style,
     );

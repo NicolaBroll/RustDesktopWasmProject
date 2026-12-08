@@ -1,9 +1,10 @@
 //! Blame and history of a file (S34), in place of the graph. State in [`crate::file`].
 
 use super::*;
-use crate::diff::{Pane, display_line};
+use crate::diff::Pane;
 use crate::diff_view::{self, LinesUi};
 use crate::file::{self, BlameDoc, FileView, Loaded, Mode};
+use crate::syntax::Span;
 use egui::{Rect, pos2};
 use project_domain::{BlameCommit, FileLogEntry, RepoPath};
 
@@ -142,7 +143,7 @@ pub(crate) fn file_view(
     toolbar(ui, view, actions);
     ui.separator();
     match view.mode {
-        Mode::Blame => blame(ui, view, actions),
+        Mode::Blame => blame(ui, view, prefs.colour, actions),
         Mode::History => history(ui, view, pane, can_write, prefs, actions),
     }
 }
@@ -207,14 +208,14 @@ fn failed(ui: &mut Ui, error: &str, actions: &mut Vec<Action>) {
     }
 }
 
-fn blame(ui: &mut Ui, view: &FileView, actions: &mut Vec<Action>) {
+fn blame(ui: &mut Ui, view: &FileView, colour: bool, actions: &mut Vec<Action>) {
     match view.blame() {
         Loaded::Loading => loading(ui, tr!("file-blame-loading")),
         Loaded::Failed(error) => failed(ui, error, actions),
         Loaded::Ready(doc) if doc.blame.lines.is_empty() => {
             ui.centered_and_justified(|ui| ui.weak(tr!("file-blame-empty")));
         }
-        Loaded::Ready(doc) => blame_rows(ui, doc, actions),
+        Loaded::Ready(doc) => blame_rows(ui, doc, colour, actions),
     }
 }
 
@@ -231,9 +232,12 @@ struct Style {
     hover_bg: Color32,
     /// Commit column plus line numbers.
     gutter_w: f32,
+    dark: bool,
+    /// "Colour the code in diffs" is on (S67).
+    colour: bool,
 }
 
-fn blame_rows(ui: &mut Ui, doc: &BlameDoc, actions: &mut Vec<Action>) {
+fn blame_rows(ui: &mut Ui, doc: &BlameDoc, colour: bool, actions: &mut Vec<Action>) {
     let mono = theme::mono();
     let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&mono, '0'));
     let numbers_w = (doc.number_width as f32) * char_w + 2.0 * PAD;
@@ -252,6 +256,8 @@ fn blame_rows(ui: &mut Ui, doc: &BlameDoc, actions: &mut Vec<Action>) {
         hover_bg: ui.visuals().widgets.hovered.weak_bg_fill,
         gutter_w: INFO_W + numbers_w,
         mono,
+        dark: ui.visuals().dark_mode,
+        colour,
     };
     let content_w = style.gutter_w + PAD + (doc.max_cols + 4) as f32 * style.char_w;
     let commits = &doc.blame.commits;
@@ -286,7 +292,8 @@ fn blame_rows(ui: &mut Ui, doc: &BlameDoc, actions: &mut Vec<Action>) {
                     painter.rect_filled(rect, 0.0, style.alt_bg);
                 }
                 let mid = rect.center().y;
-                paint_line(ui, &line.text.to_string_lossy(), &style, rect, mid);
+                let code = doc.colours.line(0, index).filter(|_| style.colour);
+                paint_line(ui, &line.text.to_string_lossy(), code, &style, rect, mid);
                 // Opaque gutter above the text scrolling under it.
                 painter.rect_filled(gutter, 0.0, style.gutter_bg);
                 if run_index % 2 == 1 {
@@ -384,29 +391,14 @@ fn commit_tooltip(c: &BlameCommit) -> String {
     lines.join("\n")
 }
 
-/// The text of a line, with expanded tabs and dim control characters.
-fn paint_line(ui: &Ui, content: &str, style: &Style, rect: Rect, mid: f32) {
-    let shown = display_line(content);
-    let format = |color| egui::TextFormat {
-        font_id: style.mono.clone(),
-        color,
-        ..Default::default()
+/// The text of a line, with expanded tabs, dim control characters and its code colours.
+fn paint_line(ui: &Ui, content: &str, code: Option<&[Span]>, style: &Style, rect: Rect, mid: f32) {
+    let colours = diff_view::CodeColours {
+        text: style.text,
+        weak: style.weak,
+        dark: style.dark,
     };
-    let mut job = egui::text::LayoutJob::default();
-    for (text, special) in &shown.spans {
-        job.append(
-            text,
-            0.0,
-            format(if *special { style.weak } else { style.text }),
-        );
-    }
-    if shown.cut > 0 {
-        job.append(
-            &tr!("diff-line-cut", n = shown.cut),
-            0.0,
-            format(style.weak),
-        );
-    }
+    let job = diff_view::line_job(content, code.unwrap_or_default(), &style.mono, colours);
     let galley = ui.painter().layout_job(job);
     let x = rect.left() + style.gutter_w + PAD;
     ui.painter()

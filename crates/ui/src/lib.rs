@@ -57,6 +57,7 @@ mod stash_retry;
 mod status;
 mod submodule;
 mod sync;
+mod syntax;
 mod tabs;
 #[cfg(test)]
 mod test_util;
@@ -824,6 +825,31 @@ impl Tab {
             });
         self.pending
             .insert(ticket, Request::Diff(self.generation, seq));
+    }
+
+    /// Starts the colouring of the code on screen (S67), with `on` ("Colour the code in
+    /// diffs"): the open diff, blame and conflict panes, each document once, off the UI thread.
+    /// Called every frame for the tab shown: when a document arrives, or colouring is turned
+    /// on, its job starts at the next frame; until it ends the rows are plain.
+    fn start_colouring(&mut self, on: bool) {
+        let Some(repo) = self.repo.as_ref().filter(|_| on) else {
+            return;
+        };
+        let mut colours: Vec<&syntax::Colours> = Vec::new();
+        if let Some((_, doc, _)) = repo.diff.loaded() {
+            colours.extend(doc.colours());
+        }
+        if let Some(view) = repo.file.view()
+            && let file::Loaded::Ready(doc) = view.blame()
+        {
+            colours.push(&doc.colours);
+        }
+        if let Some(loaded) = repo.conflict.editor().and_then(conflict::Editor::loaded) {
+            colours.extend(&loaded.colours);
+        }
+        for c in colours {
+            self.executor.spawn_view_job(|wake| c.job(move || wake()));
+        }
     }
 
     /// The diff options of the settings (S66). When they change the open diff is read again
@@ -1909,7 +1935,8 @@ fn central_panel(
     egui::CentralPanel::default().show(ui, |ui| match repo.diff.pane() {
         _ if repo.conflict.editor().is_some() => {
             if let Some(editor) = repo.conflict.editor() {
-                view::conflict_editor(ui, editor, incoming, conflict_write, actions);
+                let colour = prefs.colour;
+                view::conflict_editor(ui, editor, incoming, conflict_write, colour, actions);
             }
         }
         _ if repo.file.view().is_some() => {

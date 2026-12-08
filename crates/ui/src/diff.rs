@@ -9,6 +9,7 @@
 
 use crate::format::change_name;
 use crate::lines::LineSelection;
+use crate::syntax::{self, Colours, Span};
 use crate::{Tab, word_diff};
 use project_domain::{Change, Diff, FileDiff, LineKind, Oid, RepoPath};
 use project_engine::{DiffCommitParams, DiffOptions, DiffParams, DiffRangeParams};
@@ -348,6 +349,9 @@ pub struct DiffDoc {
     pairs: HashMap<LineKey, usize>,
     /// The changed parts of the paired lines asked for so far (see [`DiffDoc::emphasis`]).
     emphasis: EmphasisCache,
+    /// The code colours of each file (S67), filled off the UI thread: one part per hunk, its
+    /// old lines and its new lines coloured each on their own (see [`DiffDoc::code`]).
+    colours: Vec<Colours>,
     /// The rows of the side by side view.
     pub split: Vec<SplitRow>,
     /// The file is stored in Git LFS (S63): the rows show "Stored in Git LFS (`<size>`)" in place
@@ -434,6 +438,7 @@ impl DiffDoc {
         let mut max_number = 0;
         let mut max_cols = 0;
         let mut pairs = HashMap::new();
+        let mut colours = Vec::with_capacity(diff.files.len());
         for (f, file) in diff.files.iter().enumerate() {
             if f > 0 {
                 rows.push(Row::Gap);
@@ -442,8 +447,10 @@ impl DiffDoc {
             rows.extend(file_notes(file).into_iter().map(|n| Row::Note(f, n)));
             if lfs {
                 rows.push(Row::Note(f, crate::lfs::note(file)));
+                colours.push(Colours::default());
                 continue;
             }
+            colours.push(file_colours(file));
             for (h, hunk) in file.hunks.iter().enumerate() {
                 let kinds: Vec<LineKind> = hunk.lines.iter().map(|l| l.kind).collect();
                 for (old, new) in word_diff::pairs(&kinds) {
@@ -474,6 +481,7 @@ impl DiffDoc {
             counts,
             pairs,
             emphasis: EmphasisCache::default(),
+            colours,
             split,
             lfs,
             options: DiffOptions::default(),
@@ -512,6 +520,17 @@ impl DiffDoc {
         cache.get(&(f, h, l)).cloned().flatten()
     }
 
+    /// The code colours of line `l` of hunk `h` of file `f`, once its file has been coloured
+    /// (S67); `None`: plain.
+    pub(crate) fn code(&self, f: usize, h: usize, l: usize) -> Option<&[Span]> {
+        self.colours.get(f)?.line(h, l)
+    }
+
+    /// The colours of the files, whose jobs the tab starts.
+    pub(crate) fn colours(&self) -> &[Colours] {
+        &self.colours
+    }
+
     /// Lines added and removed in file `f`.
     pub fn file_counts(&self, f: usize) -> (usize, usize) {
         self.counts.get(f).copied().unwrap_or_default()
@@ -526,6 +545,34 @@ impl DiffDoc {
             .iter()
             .fold((0, 0), |(a, d), (fa, fd)| (a + fa, d + fd))
     }
+}
+
+/// The lines of `file` to colour: in each hunk the old lines (context and removed) and the new
+/// ones (context and added), each side from a fresh state; a context line keeps the colours of
+/// the new side.
+fn file_colours(file: &FileDiff) -> Colours {
+    let mut parts = Vec::with_capacity(file.hunks.len());
+    let mut sequences = Vec::with_capacity(2 * file.hunks.len());
+    for (h, hunk) in file.hunks.iter().enumerate() {
+        parts.push(hunk.lines.len());
+        // `keep`: the kind of the side; its context lines are kept only on the new side.
+        let side = |keep: LineKind| syntax::Sequence {
+            part: h,
+            lines: hunk
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.kind == keep || line.kind == LineKind::Context)
+                .map(|(l, line)| {
+                    let to = (line.kind == keep || keep == LineKind::Added).then_some(l);
+                    (to, line.content.to_string_lossy().into_owned())
+                })
+                .collect(),
+        };
+        sequences.push(side(LineKind::Removed));
+        sequences.push(side(LineKind::Added));
+    }
+    Colours::new(&file.path().to_string_lossy(), &parts, sequences)
 }
 
 /// The side by side rows: the unified rows, with each run of removed lines next to the run of
@@ -1338,5 +1385,53 @@ mod tests {
         assert_eq!(doc.emphasis(0, 1, 0), None);
         // What was asked does not make two documents differ.
         assert_eq!(doc, DiffDoc::new(doc.diff.clone(), &"a.rs".into()));
+    }
+
+    /// S67: each side of a hunk is coloured on its own lines. The removed lines open a string
+    /// that they never close: the next removed line is in it, the added line after them (new
+    /// side, a fresh state) is not, nor is the context line, which takes the new side's colours.
+    /// Plain until the job runs; an LFS file has nothing to colour.
+    #[test]
+    fn each_side_of_a_hunk_is_coloured_on_its_own() {
+        use crate::syntax::Class;
+        let hunk = Hunk {
+            old_start: 1,
+            old_count: 3,
+            new_start: 1,
+            new_count: 2,
+            section: ByteText::from(""),
+            lines: vec![
+                line(LineKind::Removed, Some(1), None, "let s = \"open"),
+                line(LineKind::Removed, Some(2), None, "still"),
+                line(LineKind::Added, None, Some(1), "let t = 1;"),
+                line(LineKind::Context, Some(3), Some(2), "// note"),
+            ],
+        };
+        let doc = DiffDoc::new(
+            diff(vec![file(Change::Modified, "a.rs", "a.rs", vec![hunk])]),
+            &"a.rs".into(),
+        );
+        assert_eq!(doc.code(0, 0, 0), None, "plain until coloured");
+        let [colours] = doc.colours() else {
+            panic!("one file")
+        };
+        colours.job(|| {}).expect("a job")();
+        let class_at = |l, col: usize| {
+            doc.code(0, 0, l)
+                .and_then(|spans| spans.iter().find(|(r, _)| r.contains(&col)))
+                .map(|(_, c)| *c)
+        };
+        assert_eq!(class_at(0, 0), Some(Class::Keyword));
+        assert_eq!(class_at(0, 9), Some(Class::String));
+        assert_eq!(
+            class_at(1, 0),
+            Some(Class::String),
+            "old side, in the string"
+        );
+        assert_eq!(class_at(2, 0), Some(Class::Keyword), "new side, fresh");
+        assert_eq!(class_at(2, 8), Some(Class::Constant));
+        assert_eq!(class_at(3, 0), Some(Class::Comment));
+        let lfs = doc.clone().with_lfs(&"a.rs".into(), true);
+        assert!(lfs.colours()[0].job(|| {}).is_none());
     }
 }

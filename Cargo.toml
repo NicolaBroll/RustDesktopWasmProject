@@ -57,6 +57,10 @@ eframe = { version = "0.37", default-features = false, features = [
     "x11",
 ] }
 
+# Syntax colouring of the diffs (S67): the Sublime grammars bundled with syntect, read with the
+# pure-Rust regex engine (no oniguruma, no C); no themes, no YAML or plist loading.
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
+
 # Desktop
 env_logger = "0.11"
 rfd = "0.17"

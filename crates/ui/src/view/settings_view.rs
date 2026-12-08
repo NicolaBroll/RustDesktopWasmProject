@@ -148,7 +148,8 @@ fn tallest_page(ui: &mut Ui, pages: &SettingsPages<'_>) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Theme, language, UI scale, dates, the detached HEAD confirmation and the external editor.
+/// Theme, language, UI scale, dates, the detached HEAD confirmation, the code colours and the
+/// external editor.
 fn general(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
     ui.strong(tr!("settings-theme"));
     ui.horizontal(|ui| {
@@ -206,6 +207,17 @@ fn general(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
     {
         actions.push(Action::Settings(settings::Action::Change(
             Change::SkipDetachConfirm(!ask),
+        )));
+    }
+    ui.add_space(10.0);
+    let mut colour = settings.colour_code;
+    if ui
+        .checkbox(&mut colour, tr!("settings-colour-code"))
+        .on_hover_text(tr!("settings-colour-code-hint"))
+        .changed()
+    {
+        actions.push(Action::Settings(settings::Action::Change(
+            Change::ColourCode(colour),
         )));
     }
     ui.add_space(10.0);

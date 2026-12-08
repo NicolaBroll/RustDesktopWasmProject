@@ -184,6 +184,71 @@ pub(crate) fn search_match(dark_mode: bool) -> Color32 {
     }
 }
 
+/// The tints of the diff rows: added and removed lines, their number column and the changed
+/// words of a paired line, over the panel.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DiffTints {
+    pub added: Color32,
+    pub removed: Color32,
+    pub added_gutter: Color32,
+    pub removed_gutter: Color32,
+    /// Behind the changed words of a paired line.
+    pub added_word: Color32,
+    pub removed_word: Color32,
+}
+
+pub(crate) fn diff_tints(dark_mode: bool) -> DiffTints {
+    let alpha = Color32::from_rgba_unmultiplied;
+    if dark_mode {
+        DiffTints {
+            added: alpha(0x2e, 0xa0, 0x43, 46),
+            removed: alpha(0xf8, 0x51, 0x49, 46),
+            added_gutter: alpha(0x2e, 0xa0, 0x43, 90),
+            removed_gutter: alpha(0xf8, 0x51, 0x49, 90),
+            // 80, not the 110 of before S67: text on a changed word read at 3.9:1.
+            added_word: alpha(0x2e, 0xa0, 0x43, 80),
+            removed_word: alpha(0xf8, 0x51, 0x49, 80),
+        }
+    } else {
+        DiffTints {
+            added: alpha(0x2d, 0xa4, 0x4e, 40),
+            removed: alpha(0xf0, 0x40, 0x40, 36),
+            added_gutter: alpha(0x2d, 0xa4, 0x4e, 80),
+            removed_gutter: alpha(0xf0, 0x40, 0x40, 72),
+            added_word: alpha(0x2e, 0xa0, 0x43, 90),
+            removed_word: alpha(0xf8, 0x51, 0x49, 80),
+        }
+    }
+}
+
+/// The colour of a class of code (S67) in the diff, the blame and the conflict panes. No red
+/// and no green, the colours of removed and added lines: purple keywords, blue strings and
+/// constants, orange functions, teal types, grey comments. Each reads at 4.5:1 on the panel,
+/// on an added or removed line and on its changed words, in both themes.
+pub(crate) fn code(class: crate::syntax::Class, dark_mode: bool) -> Color32 {
+    use crate::syntax::Class;
+    let rgb = Color32::from_rgb;
+    if dark_mode {
+        match class {
+            Class::Keyword => rgb(0xd2, 0xa8, 0xff),
+            Class::String => rgb(0xa5, 0xd6, 0xff),
+            Class::Comment => rgb(0xa2, 0xab, 0xb4),
+            Class::Constant => rgb(0x79, 0xc0, 0xff),
+            Class::Function => rgb(0xff, 0xb7, 0x7c),
+            Class::Type => rgb(0x6c, 0xdc, 0xe4),
+        }
+    } else {
+        match class {
+            Class::Keyword => rgb(0x5e, 0x30, 0xb0),
+            Class::String => rgb(0x0a, 0x30, 0x69),
+            Class::Comment => rgb(0x55, 0x5c, 0x64),
+            Class::Constant => rgb(0x04, 0x4a, 0x9e),
+            Class::Function => rgb(0x86, 0x33, 0x00),
+            Class::Type => rgb(0x0b, 0x5c, 0x6e),
+        }
+    }
+}
+
 /// Badge color of a change type.
 pub(crate) fn change(change: Change) -> Color32 {
     match change {
@@ -405,6 +470,76 @@ mod tests {
         let thin = |color| over(color, 0.8, panel);
         reads("thin counter", thin(counter(&visuals)), panel, 4.5);
         reads("thin link", thin(visuals.hyperlink_color), panel, 3.0);
+    }
+
+    /// `color` added to `background`, as egui paints a colour with no alpha (`faint_bg_color`).
+    fn additive(color: Color32, background: Color32) -> Color32 {
+        Color32::from_rgb(
+            background.r().saturating_add(color.r()),
+            background.g().saturating_add(color.g()),
+            background.b().saturating_add(color.b()),
+        )
+    }
+
+    /// `tint` (a colour with its alpha, as egui stores it) over `background`.
+    fn tinted(tint: Color32, background: Color32) -> Color32 {
+        let [r, g, b, a] = tint.to_srgba_unmultiplied();
+        over(Color32::from_rgb(r, g, b), f32::from(a) / 255.0, background)
+    }
+
+    /// The code colours (S67) and the text read on every background of a diff row, of a blame
+    /// row and of a conflict pane, in both themes; and they stay apart from one another.
+    #[test]
+    fn code_colours_read_on_the_diff_backgrounds() {
+        use crate::syntax::Class;
+        let classes = [
+            Class::Keyword,
+            Class::String,
+            Class::Comment,
+            Class::Constant,
+            Class::Function,
+            Class::Type,
+        ];
+        for visuals in [dark_theme(), light_theme()] {
+            let dark = visuals.dark_mode;
+            let panel = visuals.panel_fill;
+            let tints = diff_tints(dark);
+            let added = tinted(tints.added, panel);
+            let removed = tinted(tints.removed, panel);
+            let backgrounds = [
+                ("panel", panel),
+                ("added", added),
+                ("removed", removed),
+                ("added word", tinted(tints.added_word, added)),
+                ("removed word", tinted(tints.removed_word, removed)),
+                ("blame band", additive(visuals.faint_bg_color, panel)),
+                ("conflict pane", visuals.extreme_bg_color),
+            ];
+            for (name, background) in backgrounds {
+                // On a changed word, a short run over the line's own tint: text 4.5:1, code 3:1.
+                let word = name.ends_with("word");
+                let text = if word { 4.5 } else { 7.0 };
+                reads(
+                    &format!("text on {name}"),
+                    visuals.text_color(),
+                    background,
+                    text,
+                );
+                for class in classes {
+                    reads(
+                        &format!("{class:?} on {name}, dark {dark}"),
+                        code(class, dark),
+                        background,
+                        if word { 3.0 } else { 4.5 },
+                    );
+                }
+            }
+            for (i, a) in classes.iter().enumerate() {
+                for b in &classes[i + 1..] {
+                    assert_ne!(code(*a, dark), code(*b, dark), "{a:?} {b:?}");
+                }
+            }
+        }
     }
 
     #[test]

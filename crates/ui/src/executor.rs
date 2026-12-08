@@ -517,6 +517,18 @@ impl Executor {
         &self.running
     }
 
+    /// Runs `make(wake)` off the UI thread, for work of the view that is not a command (the
+    /// code colours, S67): `make` gets the function that asks for a frame, to call when done.
+    /// Nothing waits for it and it does not count as busy.
+    pub(crate) fn spawn_view_job(
+        &self,
+        make: impl FnOnce(Wake) -> Option<Box<dyn FnOnce() + Send>>,
+    ) {
+        if let Some(job) = make(Arc::clone(&self.wake)) {
+            self.platform.spawn(job);
+        }
+    }
+
     /// True if at least one command is in progress.
     pub fn is_busy(&self) -> bool {
         !self.running.is_empty()

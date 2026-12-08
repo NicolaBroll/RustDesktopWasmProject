@@ -813,6 +813,7 @@ impl App {
             tab.tick(now, shown);
             tab.tick_fetch(now, shown, interval, app_blocked);
         }
+        self.tabs[self.active].start_colouring(self.settings.colour_code);
         // The timer of the tab shown ticks even when nothing else repaints the window.
         if let Some(wait) = self.tabs[self.active].fetch_wake(now) {
             ctx.request_repaint_after(wait);

@@ -97,5 +97,9 @@ expression: out
       "old_path": "README.md",
       "similarity": null
     }
-  ]
+  ],
+  "options": {
+    "context": 3,
+    "whitespace": "show"
+  }
 }

@@ -129,7 +129,8 @@ Metadata and files changed relative to the first parent.
 
 ### `diff.worktree` / `diff.index` / `diff.commit`
 
-Parameters: `{"path"?}` / `{"path"?}` / `{"id", "path"?}`.
+Parameters: `{"path"?}` / `{"path"?}` / `{"id", "path"?}`, each plus the diff options
+`"whitespace"?` and `"context"?` ("Diff options" below).
 
 worktree relative to the index (without untracked files), index relative to HEAD (empty tree if there are
 no commits), commit relative to the first parent (empty tree for a root commit, like
@@ -138,15 +139,76 @@ no commits), commit relative to the first parent (empty tree for a root commit, 
 backend first looks for the other path with `--diff-filter=R`) and paths go to git after `--` with
 `--literal-pathspecs`. No size limit
 
+### Diff options: whitespace and context (S66)
+
+The four `diff.*` commands take two optional parameters, for a reindented file and for when three
+lines of context are too few:
+
+- `"whitespace"`: `"show"` (default), `"ignore_change"` (`git diff --ignore-space-change`, `-b`:
+  whitespace at the end of a line is ignored and any run of whitespace equals any other run;
+  whitespace added where there was none still shows) or `"ignore_all"` (`git diff
+  --ignore-all-space`, `-w`: whitespace is ignored altogether). Another string → parameter error.
+- `"context"`: the context lines around each change, default 3, `0..=100000` (the maximum is in
+  practice the whole file: the UI's "whole file"); a larger number → `InvalidParams`
+  (`engine-diff-context-range`), a negative or fractional one is refused by the parameter type.
+
+Every result says which options made it: `"options": {"whitespace", "context"}` (always there,
+defaults included). The rest of the JSON is unchanged with the defaults.
+
+**Whitespace ignored is a way of reading, not the change.** With `whitespace != "show"`:
+
+- a file whose changes are all hidden is **not** in `files` (as in `git diff -w`), unless
+  something else changed (mode, rename): then it is there without hunks; context lines carry the
+  text of the **new** side (an old line that differs only in whitespace is not shown);
+- the result has `"partial": false` and, in `diff.worktree`/`diff.index`, **no `digest`** in any
+  file: the lines of such a diff cannot be staged, unstaged or discarded (a patch built from it
+  would not describe the real change), see [stage.md](stage.md) "Diff options". `partial` is
+  absent when whitespace is shown.
+
+With another context the `digest` of `diff.worktree`/`diff.index` is that of the diff **with that
+context** (`file_digest_at`): pass the same `"context"` to the line commands.
+
+`GitRead::diff_with(spec, DiffOptions)` (`GitRead::diff` = the defaults, used by every other
+caller: journal, stash, conflicts, line patches). `CliBackend`: after `DIFF_ARGS` the whitespace
+option, if any, and `--unified=<n>` (the last `--unified` wins over the `--unified=3` of
+`DIFF_ARGS`; `diff.context` stays neutralized); nothing newer than git 2.30. `MemoryBackend`: the
+same in its line diff (`line_diff::hunks_with`: lines compared without whitespace, or with runs
+collapsed and trailing whitespace dropped; hunks merged when at most `2 × context` equal lines
+apart). Tests: `crates/git/tests/diff_options.rs`, `crates/engine/src/git/memory/diff_options_tests.rs`,
+`crates/engine/src/builtin/diff_options_tests.rs`.
+
+**In the UI.** The options are two settings of the app (`diff_whitespace`, `diff_context` in
+`crates/ui/src/settings.rs`: per app, not per repo or tab; an unknown saved value is the
+default), chosen in the "⋯" menu of the diff bar (`options_menu` in `diff_view.rs`): two
+checkboxes for whitespace (ticking one unticks the other), and 3 / 10 / 25 lines or "Whole file"
+(`DiffOptions::MAX_CONTEXT`). `App` gives them to every tab (`Tab::set_diff_options`); a tab whose
+options change reads its open diff again (`DiffState::reload`: the diff on screen stays until
+the answer, and no line is written from it meanwhile). `DiffTarget::request(options)` always
+sends both parameters, for the diffs of the worktree, the index, a commit (also from the file
+history and a stash) and a range; the file **list** of a comparison (`diff.range` without `path`)
+is asked with the defaults, so a file that changed only in whitespace stays in the list. The
+document keeps what the answer says (`DiffDoc::options`, `DiffDoc::partial` = no `"partial":
+false` and whitespace shown): with whitespace ignored the bar shows "Whitespace ignored" (on a
+line of its own when the bar is too narrow) and the options button stays highlighted, the hunk
+and line buttons are drawn disabled with the reason as their hint and in the line under the bar
+(`lines::Partial::WhitespaceIgnored`, `LineButtons::blocked`), rows cannot be selected, and an
+empty diff says that whitespace-only changes are hidden. With another context `lines::plan`
+computes the digest with `file_digest_at(file, context)` (the UI shows only the files that arrive
+at the path, so it does not reuse the engine's `digest` field) and the line commands carry
+`"context"` and `"whitespace": "show"`. Tests: `crates/ui/src/diff_options_tests.rs` (menu,
+disabled buttons, persistence, lines staged from a diff with 10 lines and with the whole file),
+`lines.rs`, `diff.rs`, `settings.rs`.
+
 ### `diff.range` (S53)
 
-Parameters: `{"from", "to", "merge_base"?: bool, "path"?}`. Read-only.
+Parameters: `{"from", "to", "merge_base"?: bool, "path"?, "whitespace"?, "context"?}` (the last
+two: "Diff options" above). Read-only.
 
 `to` relative to `from` (`git diff <from> <to>`), or with `merge_base: true` what `to` brings since it
 diverged from `from` (`git diff from...to`: against `git merge-base from to`). Result: the `Diff` of
 `diff.commit` (same `DiffSpec` path in the backend, `DiffSpec::Range { from, to, path }` with the
 two resolved ids: same parser, renames, `path` handling with `--literal-pathspecs`, binary files
-`binary: true` without hunks, no size limit) plus `"from"`, `"to"` (full commit ids) and, only with
+`binary: true` without hunks, no size limit, `"options"`) plus `"from"`, `"to"` (full commit ids) and, only with
 `merge_base`, `"base"` (the merge base the diff is against). Without `path` every changed file with
 its hunks, as `diff.commit`.
 

@@ -65,16 +65,16 @@ pub use builtin::stash::{
 pub use builtin::tag::{TagCreateParams, TagCreateResult, TagDeleteParams, TagDeleteResult};
 pub use builtin::{
     CommitShowParams, DEFAULT_LOG_LIMIT, DiffCommitParams, DiffParams, DiffRangeParams,
-    DiffRangeResult, DiffWithDigests, FileDiffWithDigest, JournalState, RepoLogResult,
+    DiffRangeResult, DiffResult, DiffWithDigests, FileDiffWithDigest, JournalState, RepoLogResult,
     RepoOpenParams, RepoOpenResult, RepoOptimizeResult,
 };
 pub use commands::{Access, CommandSpec, Registry};
 pub use credentials::{CredentialKind, CredentialPrompter, CredentialRequest};
 pub use git::{
     BACKUP_PREFIX, BranchDeleted, CleanBackup, CleanOutcome, CleanRestore, CleanedFile,
-    CommitOutcome, CommitRequest, ConfigEntry, DiffSpec, DiscardLines, DiscardLinesOutcome,
-    DiscardOutcome, DiscardedFile, FetchOutcome, FetchRequest, GitBackend, GitIndex,
-    GitMaintenance, GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules,
+    CommitOutcome, CommitRequest, ConfigEntry, DiffOptions, DiffSpec, DiffWhitespace, DiscardLines,
+    DiscardLinesOutcome, DiscardOutcome, DiscardedFile, FetchOutcome, FetchRequest, GitBackend,
+    GitIndex, GitMaintenance, GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules,
     GitWorktrees, HEADS_PREFIX, HeadState, LinePatch, LineSelection, LinesBackup, LinesRestore,
     LogQuery, RefMove, RefRestore, RepoOpener, RestoreOutcome, SearchField, SearchQuery,
     StagedVersion, WorktreeBackup, WorktreeRestore, amend_impact, apply_patch, backup_message,
@@ -82,8 +82,8 @@ pub use git::{
     check_new_branch_name, check_no_operation, check_remote_name, check_same_clean_plan,
     check_same_plan, clean_description, clean_plan, default_remote, discard_description,
     discard_line_patch, discard_lines_confirm, discard_lines_description, discard_lines_target,
-    discard_plan, file_digest, line_patch, path_matches, unknown_remote, valid_ref_name,
-    versions_at_risk, versions_at_risk_hidden,
+    discard_plan, file_digest, file_digest_at, line_patch, path_matches, reread_discard_line_patch,
+    reread_line_patch, unknown_remote, valid_ref_name, versions_at_risk, versions_at_risk_hidden,
 };
 pub use git::{
     BlameQuery, FileBlame, FileLogQuery, blame_binary, blame_is_binary, blame_missing_at,

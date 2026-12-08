@@ -42,16 +42,16 @@ use project_domain::{
 use project_engine::{
     BACKUP_PREFIX, BlameQuery, BranchDeleted, CloneOutcome, CloneRequest, CommitGraphState,
     CommitOutcome, CommitRequest, ConfigEntry, ConflictResolution, ConflictResolved,
-    ConflictVersions, CredentialPrompter, DiffSpec, DiscardOutcome, DiscardedFile, EngineError,
-    FetchOutcome, FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex, GitMaintenance,
-    GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules, GitWorktrees, HeadState,
-    Identity, IdentityFile, IdentityKey, IdentityScope, InitRequest, JobContext, LinePatch,
-    LineSelection, LogQuery, MergeAborted, MergeOutcome, MergeRequest, Message, OperationState,
-    PickKind, PickRequest, PullOutcome, PullRequest, PullSettings, PushOutcome, PushRequest,
-    RebaseRequest, RefRestore, RemoteBranchDelete, RemoteBranchDeleted, RemoteSnapshot,
-    RemoteTagDelete, RepoOpener, RestoreOutcome, SearchQuery, StagedVersion, StashApplied,
-    StashApply, StashDrop, StashDropped, StashEntry, StashPush, TagPush, TagPushed, UpstreamConfig,
-    WorktreeRestore, apply_patch, backup_message, line_patch, path_matches,
+    ConflictVersions, CredentialPrompter, DiffOptions, DiffSpec, DiscardOutcome, DiscardedFile,
+    EngineError, FetchOutcome, FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex,
+    GitMaintenance, GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules,
+    GitWorktrees, HeadState, Identity, IdentityFile, IdentityKey, IdentityScope, InitRequest,
+    JobContext, LinePatch, LineSelection, LogQuery, MergeAborted, MergeOutcome, MergeRequest,
+    Message, OperationState, PickKind, PickRequest, PullOutcome, PullRequest, PullSettings,
+    PushOutcome, PushRequest, RebaseRequest, RefRestore, RemoteBranchDelete, RemoteBranchDeleted,
+    RemoteSnapshot, RemoteTagDelete, RepoOpener, RestoreOutcome, SearchQuery, StagedVersion,
+    StashApplied, StashApply, StashDrop, StashDropped, StashEntry, StashPush, TagPush, TagPushed,
+    UpstreamConfig, WorktreeRestore, apply_patch, backup_message, path_matches, reread_line_patch,
     versions_at_risk_hidden,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -1183,7 +1183,13 @@ impl GitRead for CliBackend {
         })
     }
 
-    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError> {
+    fn diff_with(&self, spec: &DiffSpec, options: DiffOptions) -> Result<Diff, EngineError> {
+        // After `DIFF_ARGS`: the last `--unified` wins over its `--unified=3`. Both options
+        // exist in git 2.30; no configuration key ignores whitespace in a diff.
+        let unified = format!("--unified={}", options.context);
+        let mut diff_args = DIFF_ARGS.to_vec();
+        diff_args.extend(options.whitespace.git_arg());
+        diff_args.push(&unified);
         let (parent, id);
         let compare: Vec<&str> = match spec {
             DiffSpec::Worktree { .. } => Vec::new(),
@@ -1207,11 +1213,11 @@ impl GitRead for CliBackend {
             }
         };
         let Some(path) = spec.path() else {
-            return Ok(parse_diff(&self.run_diff(DIFF_ARGS, &compare, &[])?)?);
+            return Ok(parse_diff(&self.run_diff(&diff_args, &compare, &[])?)?);
         };
         let paths = self.diff_paths(&compare, path)?;
         let paths: Vec<&RepoPath> = paths.iter().collect();
-        let mut diff = parse_diff(&self.run_diff(DIFF_ARGS, &compare, &paths)?)?;
+        let mut diff = parse_diff(&self.run_diff(&diff_args, &compare, &paths)?)?;
         // A literal path also includes files under a directory with that name (e.g. if
         // `path` was a file and is now a directory): only the file with that exact path.
         diff.files
@@ -1448,8 +1454,7 @@ impl GitIndex for CliBackend {
         let index = self.index_listing()?;
         // The diff is read after the index: if in the meantime another git changed the entry,
         // `check_diff_matches_index` notices.
-        let diff = self.diff(&selection.diff_spec())?;
-        let prepared = line_patch(&diff, selection)?;
+        let prepared = reread_line_patch(&*self, selection)?;
         self.check_diff_matches_index(&index, &prepared, selection.direction)?;
         self.refuse_lfs_lines(prepared.target())?;
 

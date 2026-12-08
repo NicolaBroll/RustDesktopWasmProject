@@ -141,6 +141,7 @@ fn select(
         lines: picks.iter().map(|(p, c)| line(&file, *p, c)).collect(),
         digest: file_digest(&file),
         direction,
+        context: 3,
     }
 }
 
@@ -206,6 +207,7 @@ fn hunk_scattered_lines_and_partial_unstage() {
         lines: file.hunks[1].line_refs(),
         digest: file_digest(&file),
         direction: PatchDirection::Stage,
+        context: 3,
     };
     assert_eq!(apply(&repo, &sel).unwrap(), None);
     assert_eq!(
@@ -381,6 +383,7 @@ fn invalid_selection() {
             lines,
             digest: file_digest(&file),
             direction: PatchDirection::Stage,
+            context: 3,
         };
         let err = refused(&repo, &sel);
         assert!(matches!(err, EngineError::InvalidParams { .. }), "{err}");
@@ -391,6 +394,7 @@ fn invalid_selection() {
         path: RepoPath::from("f.txt"),
         lines: vec![LineRef::New(2)],
         digest: file_digest(&file),
+        context: 3,
     };
     let err = refused(&repo, &sel);
     assert!(matches!(err, EngineError::StaleDiff { .. }), "{err}");
@@ -439,6 +443,7 @@ fn binary_and_submodule_refused() {
         lines: vec![LineRef::New(1)],
         digest: file_digest(&file),
         direction: PatchDirection::Stage,
+        context: 3,
     };
     let err = refused(&repo, &sel);
     assert!(matches!(err, EngineError::NotAllowed(_)), "{err}");
@@ -463,6 +468,7 @@ fn binary_and_submodule_refused() {
         lines: file.line_refs(),
         digest: file_digest(&file),
         direction: PatchDirection::Unstage,
+        context: 3,
     };
     let err = refused(&repo, &sel);
     assert!(matches!(err, EngineError::NotAllowed(_)), "{err}");

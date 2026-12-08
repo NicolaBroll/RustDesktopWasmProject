@@ -14,7 +14,7 @@ use crate::{Drag, Request, Tab};
 use project_domain::{
     Change, DomainError, FileDiff, LineRef, PatchDirection, RepoPath, build_patch,
 };
-use project_engine::IndexLinesParams;
+use project_engine::{DiffOptions, IndexLinesParams};
 use project_i18n::tr;
 use std::collections::BTreeSet;
 
@@ -47,6 +47,10 @@ pub enum Partial {
     Unavailable(String),
     /// Hunks and lines can be moved in this direction.
     Available(PatchDirection),
+    /// Hunks and lines could be moved in this direction, but the diff was read with whitespace
+    /// ignored (S66): the engine says its lines cannot be staged, unstaged or discarded
+    /// (`"partial": false`). The buttons are shown disabled with [`whitespace_reason`].
+    WhitespaceIgnored(PatchDirection),
 }
 
 /// The direction for the diff of `source`: worktree → stage, index → unstage.
@@ -80,16 +84,30 @@ pub fn partial(doc: &DiffDoc, source: DiffSource) -> Partial {
         Err(DomainError::UnsupportedPatch { reason, .. }) => Partial::Unavailable(reason),
         Err(e) => Partial::Unavailable(e.to_string()),
         Ok(_) if file.line_refs().is_empty() => Partial::Hidden,
+        Ok(_) if !doc.partial => Partial::WhitespaceIgnored(direction),
         Ok(_) => Partial::Available(direction),
+    }
+}
+
+/// Why the hunk and line buttons are disabled in a diff read with whitespace ignored.
+pub fn whitespace_reason(direction: PatchDirection) -> String {
+    match direction {
+        PatchDirection::Stage => tr!("diff-whitespace-no-stage"),
+        PatchDirection::Unstage => tr!("diff-whitespace-no-unstage"),
     }
 }
 
 /// Whether hunks and lines of the diff `doc` of `source` can be discarded: `None` where there is
 /// no discard (staged side, commits, no partial selection); `Some(false)` if the file is not a
 /// plain modified file (deleted, renamed, new or `intent-to-add`), which the engine refuses:
-/// the button is disabled with [`discard_unavailable`] as the reason.
+/// the button is disabled with [`discard_unavailable`] as the reason. With whitespace ignored
+/// the answer is the same (the button is shown) and [`LineButtons::blocked`] disables it.
 pub fn discard_lines(doc: &DiffDoc, source: DiffSource) -> Option<bool> {
-    if partial(doc, source) != Partial::Available(PatchDirection::Stage) {
+    if !matches!(
+        partial(doc, source),
+        Partial::Available(PatchDirection::Stage)
+            | Partial::WhitespaceIgnored(PatchDirection::Stage)
+    ) {
         return None;
     }
     let file = single_file(doc)?;
@@ -235,8 +253,11 @@ pub struct LineWrite {
     /// Never empty.
     pub lines: Vec<LineRef>,
     /// The digest of the `FileDiff` seen (the same as the `digest` field of `diff.worktree`/
-    /// `diff.index`).
+    /// `diff.index` read with `options`).
     pub digest: String,
+    /// The options the diff seen was read with: its context is part of the digest, and the
+    /// engine rereads the diff with it; whitespace is always shown (see [`Partial`]).
+    pub options: DiffOptions,
     /// Description for messages, e.g. "Stage hunk 1 of src/lib.rs".
     pub label: String,
 }
@@ -255,6 +276,8 @@ impl LineWrite {
             path: self.path.clone(),
             lines: self.lines.clone(),
             digest: self.digest.clone(),
+            context: Some(self.options.context),
+            whitespace: Some(self.options.whitespace),
         })
     }
 }
@@ -312,7 +335,8 @@ pub fn plan(doc: &DiffDoc, target: &DiffTarget, pick: Pick<'_>) -> Option<LineWr
         path: target.path.clone(),
         label,
         lines,
-        digest: project_engine::file_digest(file),
+        digest: project_engine::file_digest_at(file, doc.options.context),
+        options: doc.options,
     })
 }
 
@@ -336,6 +360,7 @@ pub fn discard_plan(
         LinesPick {
             lines: write.lines,
             digest: write.digest,
+            options: write.options,
             hunk,
         },
     ))
@@ -357,9 +382,32 @@ pub struct LineButtons {
     /// disabled (the file cannot be discarded by line), `Some(true)` usable like `hunks` and
     /// `selected`.
     pub discard: Option<bool>,
+    /// The diff was read with whitespace ignored: every button is disabled, with
+    /// [`whitespace_reason`] instead of "wait for the write".
+    pub blocked: bool,
 }
 
 impl LineButtons {
+    /// Why a disabled "Stage hunk"/"Stage selected lines" is disabled.
+    pub fn disabled_reason(&self) -> String {
+        if self.blocked {
+            whitespace_reason(self.direction)
+        } else {
+            tr!("diff-wait-write")
+        }
+    }
+
+    /// Why a disabled "Discard hunk…"/"Discard lines…" is disabled.
+    pub fn discard_disabled_reason(&self) -> String {
+        if self.blocked {
+            tr!("diff-whitespace-no-discard")
+        } else if self.discard == Some(false) {
+            discard_unavailable()
+        } else {
+            tr!("diff-wait-write")
+        }
+    }
+
     /// "Discard hunk…" can be clicked.
     pub fn discard_hunk(&self) -> bool {
         self.hunks && self.discard == Some(true)
@@ -379,17 +427,21 @@ pub fn buttons(
     selection: &LineSelection,
     can_write: bool,
 ) -> Option<LineButtons> {
-    let Partial::Available(direction) = partial else {
-        return None;
+    let (direction, blocked) = match partial {
+        Partial::Available(direction) => (*direction, false),
+        Partial::WhitespaceIgnored(direction) => (*direction, true),
+        Partial::Hidden | Partial::Unavailable(_) => return None,
     };
+    let can_write = can_write && !blocked;
     let count = selection.len();
     Some(LineButtons {
-        direction: *direction,
+        direction,
         hunks: can_write,
         selected: can_write && count > 0,
         clear: count > 0,
         count,
         discard,
+        blocked,
     })
 }
 
@@ -644,6 +696,8 @@ mod tests {
                 "path": "a.rs",
                 "lines": [{ "old": 9 }, { "new": 10 }],
                 "digest": hunk.digest,
+                "context": 3,
+                "whitespace": "show",
             })
         );
         assert!(plan(&d, &target, Pick::Hunk(5)).is_none());
@@ -766,6 +820,228 @@ mod tests {
         );
     }
 
+    /// S66: a diff read with whitespace ignored (the engine's `"partial": false`) shows its
+    /// hunk and line buttons disabled, with the reason, and gives no write.
+    #[test]
+    fn whitespace_ignored_disables_the_buttons_with_the_reason() {
+        use project_engine::DiffWhitespace;
+        let ignored = DiffOptions {
+            whitespace: DiffWhitespace::IgnoreAll,
+            context: 3,
+        };
+        let d = doc(vec![two_hunks()]).with_options(ignored, false);
+        let target = worktree();
+        let stage = Partial::WhitespaceIgnored(PatchDirection::Stage);
+        assert_eq!(partial(&d, DiffSource::Worktree), stage);
+        assert_eq!(
+            partial(&d, DiffSource::Index),
+            Partial::WhitespaceIgnored(PatchDirection::Unstage)
+        );
+        // A commit has no buttons either way.
+        let commit = DiffSource::Commit(Oid::from_bytes([1; 20]));
+        assert_eq!(partial(&d, commit), Partial::Hidden);
+        // Nothing is sent: not a hunk, not lines, not a discard.
+        assert!(plan(&d, &target, Pick::Hunk(0)).is_none());
+        assert!(discard_plan(&d, &target, Pick::Hunk(0)).is_none());
+        // The rows cannot be selected, so no selection can be written later either.
+        assert!(line_ref(&d, 3).is_some(), "a changed row");
+
+        // The buttons are there, all disabled, each with the reason; "Discard" too.
+        let discard = discard_lines(&d, DiffSource::Worktree);
+        assert_eq!(discard, Some(true), "shown, and disabled by `blocked`");
+        let b = buttons(&stage, discard, &LineSelection::default(), true).unwrap();
+        assert!(b.blocked && !b.hunks && !b.selected);
+        assert!(!b.discard_hunk() && !b.discard_selected());
+        assert_eq!(
+            b.disabled_reason(),
+            "Whitespace is ignored: show whitespace to stage by hunk or by line"
+        );
+        assert_eq!(
+            b.discard_disabled_reason(),
+            "Whitespace is ignored: show whitespace to discard by hunk or by line"
+        );
+        let unstage = partial(&d, DiffSource::Index);
+        assert_eq!(discard_lines(&d, DiffSource::Index), None);
+        let b = buttons(&unstage, None, &LineSelection::default(), true).unwrap();
+        assert!(b.blocked && !b.hunks);
+        assert_eq!(
+            b.disabled_reason(),
+            "Whitespace is ignored: show whitespace to unstage by hunk or by line"
+        );
+
+        // Driven by what the engine answered, not by the options alone: `partial: false`
+        // with the default options blocks too.
+        let d = doc(vec![two_hunks()]).with_options(DiffOptions::default(), false);
+        assert_eq!(partial(&d, DiffSource::Worktree), stage);
+        // With whitespace shown the reasons are the usual ones.
+        let d = doc(vec![two_hunks()]);
+        let available = partial(&d, DiffSource::Worktree);
+        let b = buttons(&available, Some(false), &LineSelection::default(), false).unwrap();
+        assert!(!b.blocked);
+        assert_eq!(b.disabled_reason(), "Wait for the current write to finish");
+        assert_eq!(b.discard_disabled_reason(), discard_unavailable());
+    }
+
+    /// The diff of `path` of the sample repo as the tab reads it ([`crate::Tab`]): the command
+    /// with `options`, the answer decoded into the document. Also the digest the engine sent.
+    fn read_with(
+        registry: &project_engine::Registry,
+        session: &mut project_engine::Session,
+        source: DiffSource,
+        path: &RepoPath,
+        options: DiffOptions,
+    ) -> (DiffTarget, DiffDoc, Option<String>) {
+        let target = DiffTarget {
+            source,
+            path: path.clone(),
+        };
+        let (command, params) = target.request(options);
+        let value = registry.run(command, session, params).unwrap();
+        let read: project_engine::DiffWithDigests = serde_json::from_value(value.clone()).unwrap();
+        let digest = read.files.first().and_then(|f| f.digest.clone());
+        let answer: crate::diff::DiffAnswer = serde_json::from_value(value).unwrap();
+        (target, answer.into_doc(path), digest)
+    }
+
+    fn sample_session() -> (project_engine::Registry, project_engine::Session) {
+        use project_engine::{MemoryOpener, Registry, Session};
+        let registry = Registry::builtin();
+        let mut session = Session::new(std::sync::Arc::new(MemoryOpener::sample()));
+        let open = serde_json::json!({ "path": MemoryOpener::SAMPLE_PATH });
+        registry.run("repo.open", &mut session, open).unwrap();
+        (registry, session)
+    }
+
+    /// S66, end to end on the `MemoryBackend`: selected lines and a hunk staged, unstaged and
+    /// discarded from a diff read with 10 lines of context and with the whole file. The write
+    /// carries that context and the digest of the diff seen with it (the one the engine sent),
+    /// and leaves the same index as the same lines staged from the diff with 3 lines.
+    #[test]
+    fn lines_of_a_diff_with_another_context_are_written_with_that_context() {
+        use project_engine::EngineError;
+        let path = RepoPath::from("src/lib.rs");
+        // What staging the first changed line leaves in the index.
+        let stage_first = |context: u32| {
+            let (registry, mut session) = sample_session();
+            let options = DiffOptions::with_context(context);
+            let (target, d, digest) = read_with(
+                &registry,
+                &mut session,
+                DiffSource::Worktree,
+                &path,
+                options,
+            );
+            assert_eq!(
+                d.options, options,
+                "the engine read it with the options asked"
+            );
+            assert!(d.partial);
+            let mut s = LineSelection::default();
+            let first = (0..d.rows.len()).find(|&r| selectable(&d, r)).unwrap();
+            s.click(&d, first, false);
+            let write = plan(&d, &target, Pick::Selected(&s)).unwrap();
+            assert_eq!(write.command(), "index.stage_lines");
+            assert_eq!(Some(write.digest.clone()), digest, "the engine's digest");
+            let params = write.params();
+            assert_eq!(params["context"], context);
+            assert_eq!(params["whitespace"], "show");
+            registry
+                .run(write.command(), &mut session, params.clone())
+                .unwrap_or_else(|e| panic!("context {context}: {e}"));
+            // The same selection again: the diff changed, the digest is stale.
+            let stale = registry.run(write.command(), &mut session, params);
+            assert!(matches!(stale, Err(EngineError::StaleDiff { .. })));
+            let default = DiffOptions::default();
+            let (_, staged, _) =
+                read_with(&registry, &mut session, DiffSource::Index, &path, default);
+            (staged.diff, write, d)
+        };
+        let (expected, three, _) = stage_first(DiffOptions::DEFAULT_CONTEXT);
+        for context in [10, DiffOptions::MAX_CONTEXT] {
+            let (staged, write, d) = stage_first(context);
+            assert_eq!(staged, expected, "context {context}: the same index");
+            assert_eq!(write.lines, three.lines);
+            assert_ne!(write.digest, three.digest, "the context is in the digest");
+            assert_eq!(
+                write.digest,
+                project_engine::file_digest_at(&d.diff.files[0], context)
+            );
+        }
+
+        // The digest of a diff with 10 lines sent without its context is refused: the two
+        // travel together.
+        let (registry, mut session) = sample_session();
+        let ten = DiffOptions::with_context(10);
+        let (target, d, _) = read_with(&registry, &mut session, DiffSource::Worktree, &path, ten);
+        let write = plan(&d, &target, Pick::Hunk(0)).unwrap();
+        let mut alone = write.params();
+        alone.as_object_mut().unwrap().remove("context");
+        let refused = registry.run(write.command(), &mut session, alone);
+        assert!(matches!(refused, Err(EngineError::StaleDiff { .. })));
+        // The hunk with its context: staged, then unstaged from the index diff read whole.
+        registry
+            .run(write.command(), &mut session, write.params())
+            .unwrap();
+        let whole = DiffOptions::with_context(DiffOptions::MAX_CONTEXT);
+        let (target, d, _) = read_with(&registry, &mut session, DiffSource::Index, &path, whole);
+        let write = plan(&d, &target, Pick::Hunk(0)).unwrap();
+        assert_eq!(write.command(), "index.unstage_lines");
+        assert_eq!(write.params()["context"], DiffOptions::MAX_CONTEXT);
+        registry
+            .run(write.command(), &mut session, write.params())
+            .unwrap();
+
+        // Discard: the pick carries the options, the check and the confirmed write pass.
+        let (target, d, _) = read_with(&registry, &mut session, DiffSource::Worktree, &path, whole);
+        let (file, pick) = discard_plan(&d, &target, Pick::Hunk(0)).unwrap();
+        assert_eq!(pick.options, whole);
+        let mut b = crate::discard::DiscardBox::default();
+        let check = b.start_lines(file, pick).unwrap();
+        assert_eq!(check["context"], DiffOptions::MAX_CONTEXT);
+        let err = registry
+            .run(crate::discard::LINES_COMMAND, &mut session, check)
+            .unwrap_err();
+        assert!(matches!(err, EngineError::ConfirmRequired { .. }), "{err}");
+        let detail = crate::ErrorKind::detail(&err);
+        let kind = Some(crate::ErrorKind::of(&err));
+        b.receive(Err(err.text()), kind, detail);
+        let send = b.confirmed().unwrap();
+        assert_eq!(send["context"], DiffOptions::MAX_CONTEXT);
+        registry
+            .run(crate::discard::LINES_COMMAND, &mut session, send)
+            .unwrap();
+    }
+
+    /// With whitespace ignored the engine answers `"partial": false` and no digest: the
+    /// document read from it has its buttons blocked.
+    #[test]
+    fn a_diff_read_with_whitespace_ignored_is_blocked_by_the_answer() {
+        use project_engine::DiffWhitespace;
+        let path = RepoPath::from("src/lib.rs");
+        let (registry, mut session) = sample_session();
+        for whitespace in [DiffWhitespace::IgnoreChange, DiffWhitespace::IgnoreAll] {
+            let options = DiffOptions {
+                whitespace,
+                context: 25,
+            };
+            let (target, d, digest) = read_with(
+                &registry,
+                &mut session,
+                DiffSource::Worktree,
+                &path,
+                options,
+            );
+            assert_eq!(digest, None);
+            assert_eq!(d.options, options);
+            assert!(!d.partial && d.whitespace_ignored());
+            assert_eq!(
+                partial(&d, target.source),
+                Partial::WhitespaceIgnored(PatchDirection::Stage)
+            );
+            assert!(plan(&d, &target, Pick::Hunk(0)).is_none());
+        }
+    }
+
     #[test]
     fn only_modified_files_in_the_unstaged_diff_are_discarded_by_line() {
         let d = doc(vec![two_hunks()]);
@@ -829,10 +1105,10 @@ mod tests {
                 source,
                 path: path.clone(),
             };
-            let (command, params) = target.request();
+            let (command, params) = target.request(DiffOptions::default());
             let value = registry.run(command, session, params).unwrap();
             let read: project_engine::DiffWithDigests = serde_json::from_value(value).unwrap();
-            let digest = read.files.first().map(|f| f.digest.clone());
+            let digest = read.files.first().and_then(|f| f.digest.clone());
             let diff = Diff {
                 files: read.files.into_iter().map(|f| f.file).collect(),
             };

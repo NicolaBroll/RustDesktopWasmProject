@@ -152,10 +152,88 @@ fn run_diff_commands() {
     assert_eq!(added["kind"], "Added");
     assert_eq!(added["content"], "line 3");
     assert_eq!(added["new_line"], 3);
-    assert_eq!(lines[1], json!({ "files": [] }));
+    let defaults = json!({ "whitespace": "show", "context": 3 });
+    assert_eq!(lines[1], json!({ "files": [], "options": defaults }));
     let hunk = &lines[2]["files"][0]["hunks"][0];
     assert_eq!(hunk["old_start"], 1);
     assert_eq!(hunk["new_count"], 2);
+    for line in &lines {
+        assert_eq!(line["options"], defaults);
+        assert_eq!(line.get("partial"), None);
+    }
+}
+
+/// The diff options (S66): context, whitespace ignored (no digest, `partial: false`), and the
+/// line commands with the context of the diff seen; whitespace ignored is refused there.
+#[test]
+fn run_diff_options_and_lines_with_context() {
+    let repo = temp_repo(9);
+    let text: String = (1..=9).map(|n| format!("line {n}\n")).collect();
+    let changed = text
+        .replace("line 2\n", "  line 2\n")
+        .replace("line 8\n", "line 8\nnew\n");
+    std::fs::write(repo.path().join("a.txt"), &changed).unwrap();
+    let run = |cmd: String| {
+        let output = cli()
+            .args(["--repo", path_str(repo.path()), "run", "--cmd", &cmd])
+            .output()
+            .unwrap();
+        (output.status.success(), json_lines(&output.stdout), output)
+    };
+
+    let (ok, lines, output) =
+        run(r#"diff.worktree={"whitespace":"ignore_all","context":0}"#.into());
+    assert!(ok, "{output:?}");
+    assert_eq!(
+        lines[0]["options"],
+        json!({ "whitespace": "ignore_all", "context": 0 })
+    );
+    assert_eq!(lines[0]["partial"], false);
+    let file = &lines[0]["files"][0];
+    assert_eq!(file.get("digest"), None, "{file}");
+    // Only the added line: the reindented one is hidden, and there is no context.
+    let hunks = file["hunks"].as_array().unwrap();
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0]["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(hunks[0]["lines"][0]["content"], "new");
+
+    let (ok, _, output) = run(r#"diff.worktree={"context":100001}"#.into());
+    assert!(!ok, "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("100000"), "{stderr}");
+
+    // Lines chosen on the zero-context diff, staged with its digest and context.
+    let (ok, lines, output) = run(r#"diff.worktree={"path":"a.txt","context":0}"#.into());
+    assert!(ok, "{output:?}");
+    assert_eq!(lines[0]["files"][0]["hunks"].as_array().unwrap().len(), 2);
+    let digest = lines[0]["files"][0]["digest"].as_str().unwrap().to_owned();
+    let params = json!({ "path": "a.txt", "lines": [{ "new": 9 }], "digest": digest });
+    // Without the context the digest is not the one of the diff the command rereads.
+    let (ok, _, output) = run(format!("index.stage_lines={params}"));
+    assert!(!ok, "{output:?}");
+    let mut refused = params.clone();
+    refused["context"] = json!(0);
+    refused["whitespace"] = json!("ignore_change");
+    let (ok, _, output) = run(format!("index.stage_lines={refused}"));
+    assert!(!ok, "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("whitespace ignored"), "{stderr}");
+    let mut with_context = params;
+    with_context["context"] = json!(0);
+    with_context["whitespace"] = json!("show");
+    let (ok, _, output) = run(format!("index.stage_lines={with_context}"));
+    assert!(ok, "{output:?}");
+    let staged = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["show", ":a.txt"])
+        .envs(GIT_ENV.iter().copied())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&staged.stdout),
+        text.replace("line 8\n", "line 8\nnew\n")
+    );
 }
 
 #[test]

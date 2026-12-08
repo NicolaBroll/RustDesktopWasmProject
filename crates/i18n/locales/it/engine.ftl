@@ -131,6 +131,7 @@ engine-git-unexpected-output = output inatteso: `{ $output }`
 engine-git-no-commit = nessun commit letto per `{ $hex }`
 engine-range-not-commit = `{ $rev }` non è un commit
 engine-range-no-base = `{ $from }` e `{ $to }` non hanno storia in comune: non c'è una base di merge con cui confrontare
+engine-diff-context-range = `context` è { $context }: indicare un numero di righe di contesto da 0 a { $max }
 engine-command-quoted = `{ $id }`
 # An error with a note at the end (what was left changed, where the backup is).
 engine-note-newline =

@@ -78,5 +78,9 @@ expression: out
     }
   ],
   "from": "9e5651b0ef9536369ca8a164477d7801b0643a4e",
+  "options": {
+    "context": 3,
+    "whitespace": "show"
+  },
   "to": "aeaf52febe706064c02d8a5e87afea6243ec2be5"
 }

@@ -54,9 +54,13 @@ changed relative to the first parent), `diff.worktree {"path"?}` (unstaged chang
 `diff.index {"path"?}` (staged changes), `diff.commit {"id", "path"?}` (commit relative to its
 first parent) and `diff.range {"from", "to", "merge_base"?, "path"?}` (`to` relative to `from`, or
 with `merge_base: true` relative to their merge base; the result also has `from`, `to` and `base`
-as full ids). Diffs return `{"files": [...]}` with hunks and lines (in `diff.worktree` and
+as full ids). Diffs return `{"files": [...], "options"}` with hunks and lines (in `diff.worktree` and
 `diff.index` each file also has `digest`, to be passed to `index.*_lines`); `path` limits the
 result to that file (renames stay renames) and is a string, or a byte array for non-UTF-8 names.
+All four also take `"whitespace"?: "show" | "ignore_change" | "ignore_all"` (default `"show"`; `git
+diff -b` / `-w`) and `"context"?` (context lines, default 3, 0 to 100000 = whole file); `options`
+says which were used. With whitespace ignored the result has `"partial": false` and no `digest`
+(files whose changes are all whitespace are not listed): its lines cannot be staged or discarded.
 There is no size limit: for large commits it is better to request one file at a time.
 `file.blame {"path", "rev"?}` says who last changed each line of a file (`{"lines", "commits",
 "path", "rev"}`; without `rev` the worktree file, uncommitted lines have `commit: null`) and
@@ -75,11 +79,13 @@ return `{"status", "backup"}`: the new status, like `repo.status`, and the index
 is neither in HEAD nor in the worktree and would be lost (`git show <ref>:<path>` recovers it); if
 it fails, the index is not touched.
 
-`index.stage_lines {"path", "lines", "digest"}` and `index.unstage_lines {"path", "lines",
-"digest"}` stage or unstage only some lines of a file (index only,
+`index.stage_lines {"path", "lines", "digest", "context"?}` and `index.unstage_lines {"path", "lines",
+"digest", "context"?}` stage or unstage only some lines of a file (index only,
 never the worktree): `lines` is a non-empty list of `{"old": n}` (removed line) or
 `{"new": n}` (added line) with the line numbers from `diff.worktree` (stage) or `diff.index`
-(unstage) for `path`, and `digest` is that of the file in the same diff. If the file changed since
+(unstage) for `path`, and `digest` is that of the file in the same diff; if that diff was read with
+another `context`, pass the same `context` (the result is the same whatever the context; a diff
+read with whitespace ignored is refused, also as `"whitespace"` here). If the file changed since
 the diff was read, the command fails without writing anything (the diff must be re-read).
 Result and backup as `index.stage`. Binary files, submodules, symbolic links and conflicts can
 only be staged whole.
@@ -114,8 +120,8 @@ redo of a discard are refused even if HEAD has changed. Result: `{"files": [{"pa
 "mode", "oid"}], "backup", "stash", "status", "can_undo", "can_redo", "next_undo",
 "next_redo"}`.
 
-`worktree.discard_lines {"path", "lines", "digest", "confirm"}` discards only the chosen changed
-lines of the `diff.worktree` diff of one file (numbers and `digest` as for `index.stage_lines`): they
+`worktree.discard_lines {"path", "lines", "digest", "confirm", "context"?}` discards only the chosen changed
+lines of the `diff.worktree` diff of one file (numbers, `digest` and `context` as for `index.stage_lines`): they
 go back to the index version, the other changes stay; the index and the file mode are not touched.
 Only a modified tracked file (not deleted, renamed, `intent-to-add`, binary, link, submodule), with
 the refusals of `worktree.discard`; `StaleDiff` if the diff is no longer the one of `digest` or the

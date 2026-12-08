@@ -155,5 +155,9 @@ expression: out
       "old_path": "docs/guide.md",
       "similarity": null
     }
-  ]
+  ],
+  "options": {
+    "context": 3,
+    "whitespace": "show"
+  }
 }

@@ -2265,3 +2265,6 @@ fn a_failure_for_a_missing_identity_opens_the_settings() {
     assert_shows(&painted, &["Name and email of your commits"]);
     assert!(screen.app.settings_box.open && screen.repo().failure().is_none());
 }
+
+#[path = "diff_options_tests.rs"]
+mod diff_options;

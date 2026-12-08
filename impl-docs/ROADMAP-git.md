@@ -1181,7 +1181,20 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   `safety-reviewer` review; CI green.
 
 ### S66 — Diff options: whitespace and context
-- [ ] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer` (the line commands change)
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer` (the line commands change)
+- **Done:** engine, backend and CLI (`"whitespace"`/`"context"` on the four `diff.*`, `"options"`
+  and `"partial": false` in their results, `"context"` on the three line commands, which refuse a
+  diff with whitespace ignored; `DiffOptions`, `GitRead::diff_with`, `file_digest_at`; docs in
+  [git/reading.md](git/reading.md) "Diff options" and [git/stage.md](git/stage.md)). UI: the "⋯"
+  options menu of the diff bar (`diff_view.rs`), the two settings `diff_whitespace` and
+  `diff_context` (`settings.rs`, shared by every tab, the open diff read again when they change),
+  the "Whitespace ignored" mark and the hunk and line buttons disabled with the reason, driven by
+  the `partial` of the answer (`DiffDoc::partial`, `lines::Partial::WhitespaceIgnored`); the line
+  commands are sent with the context and the digest of the diff shown. Tests in
+  `crates/ui/src/diff_options_tests.rs`, `lines.rs`, `diff.rs`, `settings.rs`; tried on Xvfb at
+  1200x760 and 760x520, in English and Italian. `safety-reviewer` review of the line commands: nothing
+  blocking; from it, the reason `engine-lines-context-mismatch` when git places a change on other
+  lines without context (repeated lines) and two more integration tests.
 - **Goal:** a reindented file is unreadable and three lines of context are sometimes too few.
   - `diff.worktree`, `diff.index`, `diff.commit`, `diff.range` get `"whitespace"?: "show"
     (default) | "ignore_change" (`-b`) | "ignore_all" (`-w`)` and `"context"?: number (default 3,

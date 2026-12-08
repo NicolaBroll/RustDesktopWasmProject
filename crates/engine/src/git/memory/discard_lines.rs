@@ -9,7 +9,7 @@ use super::MemoryBackend;
 use super::write::{entry_order, tracked_info};
 use crate::git::{
     BACKUP_PREFIX, DiscardLines, DiscardLinesOutcome, LinesBackup, LinesRestore,
-    discard_line_patch, discard_lines_target,
+    discard_lines_target, reread_discard_line_patch,
 };
 use crate::{EngineError, GitRead, apply_patch};
 use project_domain::{Change, EntryKind, Oid, RepoPath, StatusEntry, TrackedInfo};
@@ -34,7 +34,7 @@ impl MemoryBackend {
     ) -> Result<DiscardLinesOutcome, EngineError> {
         let path = &selection.path;
         discard_lines_target(&self.status()?, path)?;
-        let prepared = discard_line_patch(&self.diff(&selection.diff_spec())?, selection)?;
+        let prepared = reread_discard_line_patch(&*self, selection)?;
         let mode = self
             .entries
             .iter()

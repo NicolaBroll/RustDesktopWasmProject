@@ -82,7 +82,7 @@ use list::{CommitList, PageRequest, Seek};
 use merge::MergeBox;
 use optimize::OptimizeBox;
 use project_domain::HEADS_PREFIX;
-use project_domain::{Commit, CommitDetails, Diff, Head, Oid, RefInfo, Status};
+use project_domain::{Commit, CommitDetails, Head, Oid, RefInfo, Status};
 use project_engine::{
     CommitShowParams, IndexWriteResult, RepoLogResult, RepoOpenParams, RepoOpenResult,
 };
@@ -596,6 +596,9 @@ struct Tab {
     /// The repos (paths) that already showed the notice "git-lfs is not installed" in this tab:
     /// once per repo per session (S63).
     lfs_noticed: std::collections::HashSet<String>,
+    /// The options every diff of this tab is asked with (S66): the ones of the settings, given
+    /// by [`App`] ([`Tab::set_diff_options`]).
+    diff_options: project_engine::DiffOptions,
 }
 
 impl Tab {
@@ -617,6 +620,7 @@ impl Tab {
             notice: status::Notice::default(),
             auto: refresh::AutoRefresh::default(),
             lfs_noticed: std::collections::HashSet::new(),
+            diff_options: project_engine::DiffOptions::default(),
         }
     }
 
@@ -811,15 +815,32 @@ impl Tab {
     /// ([`DiffDoc`]): for a large diff that takes hundreds of milliseconds, not to be spent on
     /// the UI thread.
     fn request_diff(&mut self, target: &DiffTarget, seq: u64) {
-        let (command, params) = target.request();
+        let (command, params) = target.request(self.diff_options);
         let path = target.path.clone();
         let ticket = self
             .executor
             .submit_prepared(command, params, move |value| {
-                decode::<Diff>(command, value).map(|diff| DiffDoc::new(diff, &path))
+                decode::<diff::DiffAnswer>(command, value).map(|answer| answer.into_doc(&path))
             });
         self.pending
             .insert(ticket, Request::Diff(self.generation, seq));
+    }
+
+    /// The diff options of the settings (S66). When they change the open diff is read again
+    /// with them: the one on screen stays until the answer arrives, and meanwhile its lines
+    /// cannot be written ([`diff::DiffState::is_reloading`]).
+    pub(crate) fn set_diff_options(&mut self, options: project_engine::DiffOptions) {
+        if self.diff_options == options {
+            return;
+        }
+        self.diff_options = options;
+        let reload = self.repo.as_mut().and_then(|repo| {
+            let target = repo.diff.target()?.clone();
+            Some((repo.diff.reload()?, target))
+        });
+        if let Some((seq, target)) = reload {
+            self.request_diff(&target, seq);
+        }
     }
 
     /// The loaded diff with its selection, if it allows partial selection.
@@ -1629,7 +1650,7 @@ impl Tab {
                 let center = Center {
                     writing,
                     focus_search,
-                    split: settings.diff_split,
+                    diff: settings.diff_prefs(),
                     dates: settings.dates,
                     ask_detach: !settings.skip_detach_confirm,
                 };
@@ -1860,8 +1881,8 @@ fn side_panels(
 struct Center {
     writing: bool,
     focus_search: bool,
-    /// Diffs side by side.
-    split: bool,
+    /// The layout and the options of the diffs.
+    diff: settings::DiffPrefs,
     /// The dates of the commit list.
     dates: settings::DateFormat,
     /// "Check out this commit" asks first.
@@ -1879,7 +1900,7 @@ fn central_panel(
     let Center {
         writing,
         focus_search,
-        split,
+        diff: prefs,
         dates,
         ask_detach,
     } = center;
@@ -1894,7 +1915,7 @@ fn central_panel(
         _ if repo.file.view().is_some() => {
             if let Some(file) = repo.file.view() {
                 let can_write = !writing && !repo.modal_open();
-                view::file_view(ui, file, repo.diff.pane(), can_write, split, actions);
+                view::file_view(ui, file, repo.diff.pane(), can_write, prefs, actions);
             }
         }
         Pane::Closed => {
@@ -1911,7 +1932,7 @@ fn central_panel(
                 selection: repo.diff.selection(),
                 can_write: !writing && !repo.modal_open(),
                 back: true,
-                split,
+                prefs,
             };
             diff_view::diff_panel(ui, pane, lines, actions);
         }

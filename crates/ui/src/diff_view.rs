@@ -19,6 +19,17 @@ const ROW_HEIGHT: f32 = 18.0;
 /// Margin before the text and between columns.
 const PAD: f32 = 6.0;
 
+/// Where "Back" of the diff bar returns to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Back {
+    /// No "Back": the list stays beside the diff.
+    None,
+    /// "< Graph".
+    Graph,
+    /// "< Backups" (S68).
+    Backups,
+}
+
 /// What the view needs for the row selection.
 #[derive(Clone, Copy)]
 pub(crate) struct LinesUi<'a> {
@@ -26,8 +37,9 @@ pub(crate) struct LinesUi<'a> {
     pub selection: Option<&'a LineSelection>,
     /// False during a write or with a confirmation open.
     pub can_write: bool,
-    /// Shows "Back" (closes the diff): not in the file history, where the list stays beside it.
-    pub back: bool,
+    /// The "Back" button (closes the diff) and where it goes: not in the file history, where
+    /// the list stays beside it.
+    pub back: Back,
     /// The layout (side by side or unified) and the options of the diffs: settings, the toolbar
     /// and its options menu change them.
     pub prefs: settings::DiffPrefs,
@@ -154,19 +166,20 @@ fn toolbar(
     ui: &mut Ui,
     target: &DiffTarget,
     pane: Pane<'_>,
-    back: bool,
+    back: Back,
     prefs: settings::DiffPrefs,
     actions: &mut Vec<Action>,
 ) -> bool {
     let split = prefs.split;
     let mut marked = true;
     ui.horizontal(|ui| {
-        if back {
-            if ui
-                .button(tr!("diff-back"))
-                .on_hover_text(tr!("diff-back-hint"))
-                .clicked()
-            {
+        let labels = match back {
+            Back::None => None,
+            Back::Graph => Some((tr!("diff-back"), tr!("diff-back-hint"))),
+            Back::Backups => Some((tr!("diff-back-backups"), tr!("diff-back-backups-hint"))),
+        };
+        if let Some((label, hint)) = labels {
+            if ui.button(label).on_hover_text(hint).clicked() {
                 actions.push(Action::Diff(diff::Action::Close));
             }
             ui.separator();

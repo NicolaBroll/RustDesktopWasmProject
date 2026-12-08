@@ -1259,7 +1259,7 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   light and dark; CI green.
 
 ### S68 — Backups: list, recover and clean up
-- [ ] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
 - **Goal:** `refs/project/backup/*` only grows and can be used only from the terminal. Add:
   - `backup.list {}` (`Read`): `[{"ref", "id", "kind" (from the name: `amend`, `undo`, `redo`,
     `index`, `pull`, `rebase`, `conflict`, `discard`, `worktree`, ...; unknown names → `other`),
@@ -1287,6 +1287,38 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   a stash, delete by name, by age, a ref outside the namespace refused, a ref moved since the
   list refused, journal-referenced backup kept, git 2.30) and on the `MemoryBackend`; UI tests;
   `safety-reviewer` review; CI green.
+- **Done:** engine (`fd1f8bc`): `backup.list` (`Read`, `needs_session`: it reads the journal)
+  gives `{ref, id, kind, created, subject, held_elsewhere, in_journal, stash_like}` newest first,
+  `kind` from the name (28 kinds + `other`), `created` from the name or the commit date;
+  `backup.delete` (`Write`, never journaled) takes `refs: [{ref, id}]` (the id seen in the list)
+  or `older_than_days >= 1`, always wants `confirm` (`ConfirmRequired` says how many go, which
+  hold commits found on no branch/tag/remote branch, how many are kept for the journal), refuses
+  journal-named backups by name and keeps them by age (`kept`), deletes in one `git update-ref
+  -z --stdin` transaction with the expected ids (moved or gone since listed → `NotAllowed`,
+  nothing deleted) and returns the list re-read; `stash.apply {"rev"}` applies a stash-shaped
+  backup with the stash rules (shape checked by the backend). Docs in `impl-docs/git/backup.md`,
+  `stash.md`, `cli.md`, README; integration tests in `crates/git/tests/backups.rs` (every kind
+  the app writes, held by branch/tag/remote vs stash only, by name, by age, outside the
+  namespace, moved since listed, journal-referenced, symbolic ref, refusing hook, apply by id,
+  non-stash shapes, odd names) and snapshot tests on the `MemoryBackend`. UI: File →
+  "Backups…" shows them in place of the graph (`crate::backup`, `view/backup_view.rs`): rows
+  with the kind on a badge (`tr!("backup-kind")`, a Fluent selector on the kind), subject, date
+  (relative or absolute as the commit list), short id and the marks "on a branch", "Undo may need
+  it" (reason on hover) and "can be applied"; Ctrl/Cmd+click selects more. The selected one
+  takes the right panel (what saved it, ref, id, date, whether only it keeps the commit, the
+  journal note) with its commit details and files, whose diff opens in the center ("< Backups"
+  goes back; Esc closes the diff, then the view). "Create a branch here…" opens the branch
+  dialog at the id (name `recovered-<id>`); "Apply to the working tree…" (stash-like only) a
+  dialog with "Also restore the staged changes", then `stash.apply {"rev"}` through the stash
+  code (same refusals and notices); "Delete…" (off with the reason for journal-named ones) and
+  "Delete those older than 30 days… (n)" run without `confirm` first and show the engine's
+  text in the red dialog (Cancel focused, click only), then `confirm: true`; a refusal (moved
+  since listed) is shown with "Nothing deleted" and the list is read again. The list is re-read
+  after every write while the view is open. Also: a refused stash apply/pop/drop no longer
+  re-reads the journal, whose answer cleared the message from the status bar. Tests: 7 unit
+  tests (`backup_tests.rs`) and the smoke test `the_backups_view_lists_recovers_and_deletes`;
+  checked on Xvfb at 1200x760 and 760x520, English and Italian (`target/shots/s68-*.png`).
+  `safety-reviewer` review: pending.
 
 ### S69 — Files at a revision: browse, view, restore
 - [ ] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`

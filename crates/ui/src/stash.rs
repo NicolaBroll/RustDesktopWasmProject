@@ -488,6 +488,24 @@ impl StashBox {
         Some((params, label))
     }
 
+    /// Starts the apply of a stash-like backup (`stash.apply {"rev"}`, S68) described as a
+    /// stash: the same answers, refusals and notices as a stash of the list. `None` if another
+    /// apply or a stash dialog is in progress.
+    pub fn start_apply_rev(&mut self, backup: StashEntry) -> Option<(Value, String)> {
+        if self.applying.is_some() || self.dialog.is_some() {
+            return None;
+        }
+        let params = params(StashApplyParams {
+            index: 0,
+            expected: None,
+            restore_index: self.restore_index,
+            rev: Some(backup.id.to_string()),
+        });
+        let label = tr!("stash-apply-label", name = &backup.name);
+        self.applying = Some((Op::Apply, backup));
+        Some((params, label))
+    }
+
     /// Starts the drop of the stash `id`: the parameters of the first submit, without `confirm`
     /// (the engine answers with what would be lost).
     pub fn start_drop(&mut self, id: Oid) -> Option<(Value, String)> {
@@ -995,9 +1013,10 @@ impl Tab {
                 if reload {
                     self.load();
                 } else {
-                    // The list may have changed (the stash seen moved): it is reread.
+                    // The list may have changed (the stash seen moved): it is reread. Not the
+                    // journal: a refusal changed nothing, and that read, once answered, would
+                    // clear the message from the status bar.
                     self.submit(LIST, json!({}), Request::Stashes(generation));
-                    self.submit("edit.history", json!({}), Request::History(generation));
                 }
             }
         }

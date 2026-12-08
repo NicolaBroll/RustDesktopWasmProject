@@ -13,6 +13,7 @@
 //! (`merge_view`), with the conflicted files and the commands to finish or abort it.
 
 mod auto_fetch;
+mod backup;
 mod branch;
 mod clean;
 mod clone;
@@ -179,6 +180,8 @@ enum Action {
     Search(search::Action),
     /// Comparing two revisions in the details panel.
     Compare(compare::Action),
+    /// The backups view (S68): list, recovery, cleanup.
+    Backup(backup::Action),
 }
 
 /// A step of dragging over the diff rows.
@@ -279,6 +282,10 @@ enum Request {
     /// `config.identity`/`config.set_identity` of the "Git" section of the settings (the state
     /// is in [`identity::IdentityBox`], held by [`App`]): they work without a repo too.
     Identity,
+    /// `backup.list` (the state is in [`backup::BackupBox`]).
+    Backups(u64),
+    /// `backup.delete` (the dialog state is in [`backup::BackupBox`]).
+    Backup(u64),
 }
 
 /// The repo shown and the data read so far.
@@ -348,6 +355,8 @@ struct RepoView {
     conflict: ConflictBox,
     /// Blame and history of a file, in place of the graph when open.
     file: file::FileBox,
+    /// The backups (`backup.list`), in place of the graph when open (S68).
+    backups: backup::BackupBox,
     /// The search in the history: field, matches, next/previous.
     search: search::SearchBox,
     /// The order of the failure dialogs waiting: one is shown at a time.
@@ -410,6 +419,7 @@ impl RepoView {
             reset: reset::ResetBox::default(),
             conflict: ConflictBox::default(),
             file: file::FileBox::default(),
+            backups: backup::BackupBox::default(),
             search: search::SearchBox::default(),
             failures: failure::Queue::default(),
             identity: None,
@@ -478,6 +488,20 @@ impl RepoView {
             || self.rebase.modal_open()
             || self.reset.modal_open()
             || self.worktrees.modal_open()
+            || self.backups.modal_open()
+    }
+
+    /// The commit the details panel is about: the backup shown while the backups view is open,
+    /// else the selected stash (as its commit: the files relative to the base), else the
+    /// commit selected in the list.
+    fn shown_commit(&self) -> Option<Oid> {
+        if self.backups.is_open() {
+            return self.backups.shown().map(|b| b.id);
+        }
+        match self.stash.selected() {
+            Some(stash) => Some(stash.id),
+            None => self.list.selected_commit().map(|c| c.id),
+        }
     }
 
     /// The last commit (HEAD), if it is among the loaded ones.
@@ -690,8 +714,21 @@ impl Tab {
             repo.search.keep();
             // A plain selection goes back from the comparison to one commit.
             repo.compare.close();
+            // And from the backups to the graph.
+            repo.backups.close();
             // Chosen by hand before the first status arrived: it stays.
             repo.first_selection = false;
+        }
+        // A stash, a file's history or a comparison chosen while the backups are shown: the
+        // graph comes back.
+        if matches!(
+            action,
+            Action::Stash(stash::Action::Select(_))
+                | Action::File(file::Action::Open { .. })
+                | Action::Compare(compare::Action::With(_) | compare::Action::Branch { .. })
+        ) && let Some(repo) = &mut self.repo
+        {
+            repo.backups.close();
         }
         match action {
             // The tabs, the folder dialog, clone, settings and credentials belong to `App`.
@@ -780,6 +817,7 @@ impl Tab {
             Action::File(action) => self.apply_file(action),
             Action::Search(action) => self.apply_search(action),
             Action::Compare(action) => self.apply_compare(action),
+            Action::Backup(action) => self.apply_backup(action),
         }
     }
 
@@ -921,10 +959,7 @@ impl Tab {
             if repo.file.view().is_some() {
                 return;
             }
-            let selected = match repo.stash.selected() {
-                Some(stash) => Some(stash.id),
-                None => repo.list.selected_commit().map(|c| c.id),
-            };
+            let selected = repo.shown_commit();
             let stale = repo.diff.target().is_some_and(|t| match t.source {
                 DiffSource::Commit(id) => repo.worktree_selected || Some(id) != selected,
                 DiffSource::Range { .. } => !repo.compare.view().is_some_and(|c| c.owns(t)),
@@ -945,12 +980,7 @@ impl Tab {
         let Some(repo) = &mut self.repo else {
             return;
         };
-        // A selected stash is shown as its commit: the files relative to the base.
-        let selected = match repo.stash.selected() {
-            Some(stash) => Some(stash.id),
-            None => repo.list.selected_commit().map(|c| c.id),
-        }
-        .filter(|_| !repo.worktree_selected);
+        let selected = repo.shown_commit().filter(|_| !repo.worktree_selected);
         if let Some(id) = repo.details.want(selected) {
             let request = Request::Show(self.generation, id);
             let params = params(CommitShowParams { id: id.to_string() });
@@ -974,6 +1004,7 @@ impl Tab {
         }
         let list_in_view = repo.conflict.editor().is_none()
             && repo.file.view().is_none()
+            && !repo.backups.is_open()
             && repo.diff.target().is_none();
         for &command in &pressed.commands {
             // Ctrl+F: the search field takes the keyboard.
@@ -1000,6 +1031,14 @@ impl Tab {
                 } else {
                     Action::File(file::Action::Close)
                 });
+            }
+            return;
+        }
+        // The backups view: Esc closes a backup's diff (below), then the view; the graph's
+        // keys are not for it.
+        if repo.backups.is_open() && repo.diff.target().is_none() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                actions.push(Action::Backup(backup::Action::Close));
             }
             return;
         }
@@ -1153,6 +1192,7 @@ impl Tab {
         self.request_submodules(generation, false);
         self.request_worktrees(generation);
         self.request_lfs_status(generation);
+        self.request_backups(generation);
         if let Some(repo) = &mut self.repo {
             let first = repo.list.reset();
             self.request_page(first);
@@ -1181,9 +1221,13 @@ impl Tab {
 
     fn receive(&mut self) {
         let mut writing = self.executor.writing().map(|job| job.ticket);
+        // A write ended while the backups are shown: it may have saved one, or changed what
+        // the journal names or what a branch holds (`backup.delete` gives its own list).
+        let mut relist = false;
         for done in self.executor.poll() {
             if writing == Some(done.ticket) {
                 writing = None;
+                relist |= done.command != backup::DELETE;
             } else if writing.is_some() {
                 // A read answered beside a write (it does not wait for it) may show the repo
                 // in the middle of it, and a write that fails re-reads nothing: the automatic
@@ -1193,6 +1237,9 @@ impl Tab {
             if let Some(request) = self.pending.remove(&done.ticket) {
                 self.receive_one(request, done);
             }
+        }
+        if relist {
+            self.request_backups(self.generation);
         }
     }
 
@@ -1344,6 +1391,14 @@ impl Tab {
             // The comparison shows its errors in the details panel.
             Request::Compare(generation, seq) => self.receive_compare(generation, seq, done),
             Request::LfsStatus(_) | Request::LfsPaths(_) => self.receive_lfs(request, done),
+            // The backups list has its own error, in its view.
+            Request::Backups(generation) => {
+                log_failure(&done);
+                if let Some(repo) = self.current(generation) {
+                    repo.backups.receive_list(done.result);
+                }
+            }
+            Request::Backup(generation) => self.receive_backup(generation, done),
             // The diff too: errors in its view, old answers discarded.
             Request::Diff(generation, seq) => {
                 let prepared = self
@@ -1574,6 +1629,8 @@ impl Tab {
             | Request::Compare(..)
             | Request::LfsStatus(..)
             | Request::LfsPaths(..)
+            | Request::Backups(..)
+            | Request::Backup(..)
             | Request::Identity => {}
         }
         Ok(())
@@ -1794,6 +1851,9 @@ impl Tab {
         if let Some(write) = &repo.confirm {
             view::confirm_write(ctx, write, actions);
         }
+        if let Some(dialog) = repo.backups.dialog() {
+            view::backup_dialog(ctx, repo, dialog, actions);
+        }
         if let Some(pending) = repo.discard.confirm() {
             view::confirm_discard(ctx, pending, actions);
         }
@@ -1884,7 +1944,9 @@ fn side_panels(
         .default_size(320.0)
         .size_range(details)
         .show(ui, |ui| {
-            if repo.worktree_selected {
+            if repo.backups.is_open() {
+                view::backup_panel(ui, repo, writing, actions);
+            } else if repo.worktree_selected {
                 view::stage_panel(ui, repo, draft, writing, actions);
             } else if let Some(stash) = repo.stash.selected() {
                 view::stash_panel(ui, repo, stash, writing, actions);
@@ -1945,6 +2007,10 @@ fn central_panel(
                 view::file_view(ui, file, repo.diff.pane(), can_write, prefs, actions);
             }
         }
+        Pane::Closed if repo.backups.is_open() => {
+            let can_write = !writing && !repo.modal_open();
+            view::backups_view(ui, repo, can_write, dates, actions);
+        }
         Pane::Closed => {
             let list = view::ListOptions {
                 writing,
@@ -1958,7 +2024,11 @@ fn central_panel(
             let lines = diff_view::LinesUi {
                 selection: repo.diff.selection(),
                 can_write: !writing && !repo.modal_open(),
-                back: true,
+                back: if repo.backups.is_open() {
+                    diff_view::Back::Backups
+                } else {
+                    diff_view::Back::Graph
+                },
                 prefs,
             };
             diff_view::diff_panel(ui, pane, lines, actions);

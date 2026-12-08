@@ -2545,3 +2545,137 @@ fn frame_budget_of_coloured_10_000_line_diffs() {
         }
     }
 }
+
+/// The status bar's message of the tab.
+fn status_line(screen: &Screen) -> String {
+    format!("{} | {}", &*screen.tab().notice, screen.tab().error)
+}
+
+#[test]
+fn the_backups_view_lists_recovers_and_deletes() {
+    use crate::backup::Action as B;
+    let mut screen = sample();
+    // Two backups, as the engine's own test: the staged versions of README.md (no commit in
+    // memory) and the discarded changes of src/lib.rs (stash-like, named by the journal).
+    let tab = &mut screen.app.tabs[0];
+    tab.executor
+        .submit("index.stage", serde_json::json!({ "paths": ["README.md"] }));
+    tab.executor.submit(
+        "worktree.discard",
+        serde_json::json!({ "paths": ["src/lib.rs"], "confirm": true }),
+    );
+    let painted = screen.frames(2);
+
+    // File → "Backups…": the list in place of the graph, newest first.
+    let painted = screen.click_on(&painted, "File", Primary);
+    let painted = screen.click_on(&painted, "Backups…", Primary);
+    assert!(screen.repo().backups.is_open());
+    assert_shows(
+        &painted,
+        &[
+            "Backups",
+            "2 backups",
+            "Discarded changes",
+            "Staged versions",
+            "Undo may need it",
+            "can be applied",
+            "Delete those older than 30 days… (1)",
+            "Select a backup to see what it holds",
+        ],
+    );
+
+    // The discard: stash-like and named by the journal.
+    let painted = screen.click_on(&painted, "Discarded changes", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "The changes dropped by “Discard”",
+            "refs/project/backup/discard-1",
+            "Only this backup keeps its commit.",
+            "Undo or Redo may still need it",
+            "Create a branch here…",
+            "Apply to the working tree…",
+            "Delete…",
+        ],
+    );
+    // Delete… is off: the journal names it.
+    assert!(screen.repo().backups.delete_blocked().is_some());
+    screen.shows(
+        A::Backup(B::Apply),
+        &[
+            "Apply this backup to the working tree?",
+            "Also restore the staged changes",
+            "Apply",
+        ],
+    );
+    screen.act(A::Backup(B::ConfirmApply));
+    assert!(!screen.repo().backups.modal_open());
+    let status = status_line(&screen);
+    assert!(status.contains("Backup "), "{status}");
+
+    // "Create a branch here…": the branch dialog at the backup's id, a name proposed (the
+    // `MemoryBackend` keeps the discard's commit apart: it cannot create the branch).
+    screen.shows(
+        A::Backup(B::NewBranch),
+        &[
+            "The branch starts at commit 422a5fa (Discarded changes).",
+            "recovered-422a5fa",
+        ],
+    );
+    let painted = screen.act(A::Branch(crate::branch::Action::CloseDialog));
+    assert!(screen.repo().backups.is_open());
+
+    // The staged versions: not stash-like, no Apply; Delete asks with the engine's text.
+    let painted = screen.click_on(&painted, "Staged versions", Primary);
+    assert!(
+        !painted
+            .iter()
+            .any(|p| p.text == "Apply to the working tree…")
+    );
+    screen.shows(
+        A::Backup(B::Delete),
+        &[
+            "Delete this backup for good?",
+            "What happens:",
+            "deletes 1 backup for good",
+            "Cancel",
+        ],
+    );
+    screen.act(A::Backup(B::CloseDialog));
+
+    // Older than 30 days: the index backup (no date) goes, the journal's is kept.
+    screen.shows(
+        A::Backup(B::DeleteOld),
+        &[
+            "Delete the backups older than 30 days?",
+            "1 kept because the operation journal names them",
+        ],
+    );
+    screen.act(A::Backup(B::CloseDialog));
+
+    // A backup moved since it was listed: the engine's refusal, and the list read again.
+    let repo = screen.app.tabs[0].repo.as_mut().unwrap();
+    let list = repo.backups.list_mut().unwrap();
+    let index = list.iter_mut().find(|b| b.name.contains("index")).unwrap();
+    index.id = oid(77);
+    screen.shows(
+        A::Backup(B::Delete),
+        &["Nothing deleted", "changed since it was listed", "Close"],
+    );
+    screen.act(A::Backup(B::CloseDialog));
+    let index = screen.repo().backups.list().unwrap();
+    assert!(
+        index.iter().all(|b| b.id != oid(77)),
+        "the list is read again"
+    );
+
+    // Deleted for good: the list comes back with the result.
+    screen.act(A::Backup(B::Delete));
+    let painted = screen.act(A::Backup(B::ConfirmDelete));
+    assert_shows(&painted, &["1 backup", "1 backup deleted"]);
+    assert_eq!(screen.repo().backups.list().unwrap().len(), 1);
+
+    // Esc goes back to the graph.
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.repo().backups.is_open());
+}

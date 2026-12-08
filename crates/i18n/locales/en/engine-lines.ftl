@@ -12,6 +12,7 @@ engine-lines-no-head-context = the hunk at line { $line } has no leading context
 engine-lines-not-anchored = the patch for `{ $path }` cannot be anchored safely: { $reason }; stage or unstage the whole file
 engine-lines-none-selected = no lines chosen: `lines` is empty
 engine-lines-diff-changed = the diff changed since it was read
+engine-lines-whitespace-ignored = the diff was read with whitespace ignored: it hides lines that changed, so lines cannot be chosen from it; read the diff with `"whitespace": "show"` and choose the lines there
 engine-lines-type-change = `{ $path }` has several changes on the same path (a type change, for example from file to link): lines cannot be chosen, stage or unstage the whole file
 engine-lines-no-unstaged = the file no longer has unstaged changes
 engine-lines-no-staged = the file no longer has staged changes

@@ -74,6 +74,8 @@ impl DiffTarget {
                 crate::params(DiffCommitParams {
                     id: id.to_string(),
                     path,
+                    whitespace: None,
+                    context: None,
                 }),
             ),
             DiffSource::Range {
@@ -87,10 +89,22 @@ impl DiffTarget {
                     to: to.to_string(),
                     merge_base,
                     path,
+                    whitespace: None,
+                    context: None,
                 }),
             ),
-            DiffSource::Worktree => ("diff.worktree", crate::params(DiffParams { path })),
-            DiffSource::Index => ("diff.index", crate::params(DiffParams { path })),
+            DiffSource::Worktree | DiffSource::Index => {
+                let id = match self.source {
+                    DiffSource::Worktree => "diff.worktree",
+                    _ => "diff.index",
+                };
+                let params = DiffParams {
+                    path,
+                    whitespace: None,
+                    context: None,
+                };
+                (id, crate::params(params))
+            }
         }
     }
 }

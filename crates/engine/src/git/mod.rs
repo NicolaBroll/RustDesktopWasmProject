@@ -96,7 +96,10 @@ pub use ignore::{
     ignore_description, ignore_tracked_warning,
 };
 pub use lfs::{LFS_FILTER, LfsState};
-pub use lines::{LinePatch, LineSelection, apply_patch, file_digest, line_patch};
+pub use lines::{
+    LinePatch, LineSelection, apply_patch, file_digest, file_digest_at, line_patch,
+    reread_discard_line_patch, reread_line_patch,
+};
 pub use maintenance::{
     CommitGraphState, commit_graph_disabled, commit_graph_replaced, commit_graph_shallow,
 };
@@ -222,7 +225,20 @@ pub trait GitRead {
     /// large commits it is better to ask for one file at a time (the list comes from
     /// [`GitRead::show_commit`]). For [`DiffSpec::Commit`] a `rev` that does not resolve to
     /// a commit gives [`EngineError::UnknownRev`].
-    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError>;
+    ///
+    /// It is [`GitRead::diff_with`] with the default [`DiffOptions`] (whitespace shown, three
+    /// context lines): the diff every caller that does not let the user choose reads.
+    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError> {
+        self.diff_with(spec, DiffOptions::default())
+    }
+
+    /// [`GitRead::diff`] with the user's [`DiffOptions`] (S66): whitespace ignored (`git diff -b`
+    /// / `-w`) and the number of context lines (`--unified=<n>`). With whitespace ignored a file
+    /// whose changes are all hidden is not in the result (as in `git diff -w`), unless something
+    /// else changed (mode, rename): then it is there without hunks; context lines carry the text
+    /// of the new side. Such a diff describes what the user reads, not the change: it must never
+    /// feed a line patch (see [`reread_line_patch`]).
+    fn diff_with(&self, spec: &DiffSpec, options: DiffOptions) -> Result<Diff, EngineError>;
 
     /// Who last changed each line of `query.path` (`file.blame`): at commit `query.rev`, or in
     /// the worktree (lines not yet committed have no commit). Slow on long histories: `job`
@@ -1081,6 +1097,72 @@ pub enum DiffSpec {
         to: Oid,
         path: Option<RepoPath>,
     },
+}
+
+/// How whitespace differences are treated in [`GitRead::diff_with`] (`"whitespace"` of the
+/// `diff.*` commands).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffWhitespace {
+    /// Every byte counts: the real change, the only diff line patches can be built from.
+    #[default]
+    Show,
+    /// `git diff -b` (`--ignore-space-change`): whitespace at the end of a line is ignored and
+    /// any other run of whitespace equals any other run; whitespace added where there was none
+    /// (or removed altogether) still shows.
+    IgnoreChange,
+    /// `git diff -w` (`--ignore-all-space`): whitespace is ignored altogether.
+    IgnoreAll,
+}
+
+impl DiffWhitespace {
+    /// The `git diff` option, `None` for [`DiffWhitespace::Show`].
+    pub fn git_arg(self) -> Option<&'static str> {
+        match self {
+            DiffWhitespace::Show => None,
+            DiffWhitespace::IgnoreChange => Some("--ignore-space-change"),
+            DiffWhitespace::IgnoreAll => Some("--ignore-all-space"),
+        }
+    }
+}
+
+/// The options of a displayed diff ([`GitRead::diff_with`]): parameters `"whitespace"` and
+/// `"context"` of `diff.worktree`, `diff.index`, `diff.commit` and `diff.range`, and the
+/// `"options"` field of their results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct DiffOptions {
+    /// Whitespace differences shown or ignored.
+    pub whitespace: DiffWhitespace,
+    /// Context lines around each change (`--unified=<n>`): `0..=`[`DiffOptions::MAX_CONTEXT`].
+    pub context: u32,
+}
+
+impl DiffOptions {
+    /// The context of a diff when nobody asks for another: git's default, fixed whatever
+    /// `diff.context` says.
+    pub const DEFAULT_CONTEXT: u32 = 3;
+    /// The largest context accepted: in practice the whole file (the UI's "whole file").
+    pub const MAX_CONTEXT: u32 = 100_000;
+
+    /// Whitespace shown and `context` lines of context.
+    pub fn with_context(context: u32) -> Self {
+        DiffOptions {
+            whitespace: DiffWhitespace::Show,
+            context,
+        }
+    }
+
+    /// True if lines can be staged, unstaged or discarded from a diff read with these options:
+    /// only with whitespace shown (otherwise the diff does not describe the real change).
+    pub fn partial(&self) -> bool {
+        self.whitespace == DiffWhitespace::Show
+    }
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        DiffOptions::with_context(DiffOptions::DEFAULT_CONTEXT)
+    }
 }
 
 impl DiffSpec {

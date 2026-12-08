@@ -40,6 +40,7 @@ fn selection(
         lines: pick(&f),
         digest: file_digest(&f),
         direction,
+        context: 3,
     }
 }
 

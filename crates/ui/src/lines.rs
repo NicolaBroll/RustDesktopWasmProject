@@ -255,6 +255,8 @@ impl LineWrite {
             path: self.path.clone(),
             lines: self.lines.clone(),
             digest: self.digest.clone(),
+            context: None,
+            whitespace: None,
         })
     }
 }
@@ -832,7 +834,7 @@ mod tests {
             let (command, params) = target.request();
             let value = registry.run(command, session, params).unwrap();
             let read: project_engine::DiffWithDigests = serde_json::from_value(value).unwrap();
-            let digest = read.files.first().map(|f| f.digest.clone());
+            let digest = read.files.first().and_then(|f| f.digest.clone());
             let diff = Diff {
                 files: read.files.into_iter().map(|f| f.file).collect(),
             };

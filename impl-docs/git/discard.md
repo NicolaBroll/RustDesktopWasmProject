@@ -14,8 +14,8 @@ With backup (below).
 
 ### `worktree.discard_lines`
 
-Parameters: `{"path", "lines", "digest", "confirm"}`. Discards only some lines, with backup
-("Discarding lines" below).
+Parameters: `{"path", "lines", "digest", "confirm", "context"?, "whitespace"?}`. Discards only
+some lines, with backup ("Discarding lines" below).
 
 ### `worktree.clean`
 
@@ -103,7 +103,12 @@ The `MemoryBackend` records backups in `MemoryBackend::worktree_backups`
 `crates/engine/src/git/discard_lines.rs`, `crates/git/src/backend/discard_lines.rs`): the chosen
 changed lines of the `diff.worktree` diff of `path` go back to the index version, the others stay in
 the worktree. `lines` and `digest` as for `index.stage_lines` ([stage.md](stage.md)): non-empty,
-numbers of the seen diff, `StaleDiff` if the reread diff has another digest. Choices:
+numbers of the seen diff, `StaleDiff` if the reread diff has another digest. `"context"?` and
+`"whitespace"?` as for the index line commands ([stage.md](stage.md) "Diff options", S66): the
+digest is checked against the diff reread with that context, the patch is always built from the
+diff with three lines of context (so the bytes written, the backup and the journal entry are the
+same whatever the context), and a diff with whitespace ignored is refused (`InvalidParams`, before
+the confirmation and before anything is read). Choices:
 
 - **The patch.** `discard_line_patch` (in `lines.rs`, sharing the file choice and the digest check
   with `line_patch`) applies the `build_patch` **unstage** rule to the worktree diff: there the

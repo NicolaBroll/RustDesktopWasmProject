@@ -2,10 +2,11 @@
 //! the backup and the restore shared by the backends are in `git/discard.rs` and
 //! `git/discard_lines.rs`; contract in `impl-docs/git/discard.md`.
 
-use super::{JournalState, Out, check_path, check_path_list, reread, to_json};
+use super::{JournalState, Out, check_line_options, check_path, check_path_list, reread, to_json};
 use crate::{
-    DiscardLines, DiscardedFile, EngineError, HeadState, JournalEntry, LinesBackup, Message,
-    Session, discard_line_patch, discard_lines_confirm, discard_lines_target, discard_plan,
+    DiffWhitespace, DiscardLines, DiscardedFile, EngineError, HeadState, JournalEntry, LinesBackup,
+    Message, Session, discard_lines_confirm, discard_lines_target, discard_plan,
+    reread_discard_line_patch,
 };
 use project_domain::{LineRef, Oid, RepoPath, Status};
 use schemars::JsonSchema;
@@ -123,6 +124,13 @@ pub struct DiscardLinesParams {
     pub lines: Vec<LineRef>,
     /// The digest of the file in the `diff.worktree` diff seen.
     pub digest: String,
+    /// The context lines of the diff seen (`"context"` of `diff.worktree`): default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    /// How the diff seen treated whitespace: only `"show"` (the default) is accepted, lines of a
+    /// diff with whitespace ignored cannot be discarded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whitespace: Option<DiffWhitespace>,
     /// Always required to discard.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
@@ -130,7 +138,7 @@ pub struct DiscardLinesParams {
 
 /// Discards the chosen `lines` of the unstaged changes of `path`: they go back to the index
 /// version, the other changes stay (see [`GitIndex::discard_lines`](crate::GitIndex::discard_lines)).
-/// The refusals come first (those of [`discard_lines_target`] and [`discard_line_patch`]: stale
+/// The refusals come first (those of [`discard_lines_target`] and [`reread_discard_line_patch`]: stale
 /// digest, lines that are not changed lines...); then without `"confirm": true`
 /// [`EngineError::ConfirmRequired`] with how many lines would be lost, and nothing changes. The
 /// backend saves the file's bytes in `refs/project/backup/discard-...` before writing; the
@@ -143,11 +151,14 @@ pub(super) fn worktree_discard_lines(
         path,
         lines,
         digest,
+        context,
+        whitespace,
         confirm,
     }: DiscardLinesParams,
 ) -> Out {
     const ID: &str = "worktree.discard_lines";
     let path = check_path(ID, path)?;
+    let context = check_line_options(ID, whitespace, context)?;
     if lines.is_empty() {
         return Err(EngineError::InvalidParams {
             id: ID,
@@ -158,11 +169,12 @@ pub(super) fn worktree_discard_lines(
         path,
         lines,
         digest,
+        context,
     };
     let (repo, journal) = s.repo_and_journal()?;
     let status = repo.status()?;
     discard_lines_target(&status, &selection.path)?;
-    let prepared = discard_line_patch(&repo.diff(&selection.diff_spec())?, &selection)?;
+    let prepared = reread_discard_line_patch(&*repo, &selection)?;
     if !confirm {
         return Err(EngineError::ConfirmRequired {
             command: ID,

@@ -30,8 +30,8 @@ pub(crate) mod worktrees;
 
 use crate::{
     Access::{Read, Write},
-    DiffSpec, EngineError, Journal, LogQuery, Message, Registry, Session, commit_graph_disabled,
-    commit_graph_replaced, commit_graph_shallow, file_digest,
+    DiffOptions, DiffSpec, DiffWhitespace, EngineError, Journal, LogQuery, Message, Registry,
+    Session, commit_graph_disabled, commit_graph_replaced, commit_graph_shallow, file_digest_at,
 };
 use project_domain::{Commit, Diff, FileDiff, Head, Oid, RepoPath};
 use schemars::JsonSchema;
@@ -178,28 +178,28 @@ impl Registry {
         self.add(
             "diff.worktree",
             "Diff of the unstaged changes",
-            r#"{"path"?: path}"#,
+            r#"{"path"?: path, "whitespace"?: "show" | "ignore_change" | "ignore_all", "context"?: 0..=100000}"#,
             Read,
             diff_worktree,
         );
         self.add(
             "diff.index",
             "Diff of the staged changes",
-            r#"{"path"?: path}"#,
+            r#"{"path"?: path, "whitespace"?: "show" | "ignore_change" | "ignore_all", "context"?: 0..=100000}"#,
             Read,
             diff_index,
         );
         self.add(
             "diff.commit",
             "Commit diff",
-            r#"{"id": string, "path"?: path}"#,
+            r#"{"id": string, "path"?: path, "whitespace"?: "show" | "ignore_change" | "ignore_all", "context"?: 0..=100000}"#,
             Read,
             diff_commit,
         );
         self.add(
             "diff.range",
             "Diff between two revisions",
-            r#"{"from": string, "to": string, "merge_base"?: bool, "path"?: path}"#,
+            r#"{"from": string, "to": string, "merge_base"?: bool, "path"?: path, "whitespace"?: "show" | "ignore_change" | "ignore_all", "context"?: 0..=100000}"#,
             Read,
             diff_range,
         );
@@ -224,14 +224,14 @@ impl Registry {
         self.add(
             "index.stage_lines",
             "Stage the chosen lines",
-            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree)}"#,
+            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "context"?: n (of that diff)}"#,
             Write,
             stage::index_stage_lines,
         );
         self.add(
             "index.unstage_lines",
             "Unstage the chosen lines",
-            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.index)}"#,
+            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.index), "context"?: n (of that diff)}"#,
             Write,
             stage::index_unstage_lines,
         );
@@ -252,7 +252,7 @@ impl Registry {
         self.add(
             "worktree.discard_lines",
             "Discard the chosen unstaged lines",
-            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "confirm": true}"#,
+            r#"{"path": path, "lines": [{"old": n} | {"new": n}, ...], "digest": string (from diff.worktree), "context"?: n (of that diff), "confirm": true}"#,
             Write,
             discard::worktree_discard_lines,
         );
@@ -696,11 +696,82 @@ pub struct RepoLogResult {
 }
 
 /// Result of `diff.worktree` and `diff.index`: a [`Diff`] whose files also carry their
-/// `digest`. Whoever reads it as a [`Diff`] ignores the digests.
+/// `digest`, and the options it was read with. Whoever reads it as a [`Diff`] ignores the rest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffWithDigests {
     /// One element per file, in git's order.
     pub files: Vec<FileDiffWithDigest>,
+    /// The options the diff was read with.
+    pub options: DiffOptions,
+    /// `false` when the diff was read with whitespace ignored: its lines cannot be staged,
+    /// unstaged or discarded (and no file has a `digest`). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
+}
+
+/// Result of `diff.commit`: the [`Diff`] (`files`) and the options it was read with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffResult {
+    /// The changed files.
+    #[serde(flatten)]
+    pub diff: Diff,
+    /// The options the diff was read with.
+    pub options: DiffOptions,
+    /// `false` when the diff was read with whitespace ignored: its lines cannot be staged,
+    /// unstaged or discarded (and no file has a `digest`). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
+}
+
+/// The `partial` field of the `diff.*` results for a diff read with `options`.
+fn partial_flag(options: DiffOptions) -> Option<bool> {
+    (!options.partial()).then_some(false)
+}
+
+/// The [`DiffOptions`] of a `diff.*` command from its optional parameters: whitespace shown and
+/// three context lines unless asked otherwise; a context above [`DiffOptions::MAX_CONTEXT`] is
+/// [`EngineError::InvalidParams`].
+fn diff_options(
+    id: &'static str,
+    whitespace: Option<DiffWhitespace>,
+    context: Option<u32>,
+) -> Result<DiffOptions, EngineError> {
+    let context = context.unwrap_or(DiffOptions::DEFAULT_CONTEXT);
+    if context > DiffOptions::MAX_CONTEXT {
+        return Err(EngineError::InvalidParams {
+            id,
+            reason: msg!(
+                "engine-diff-context-range",
+                context = context,
+                max = DiffOptions::MAX_CONTEXT
+            ),
+        });
+    }
+    Ok(DiffOptions {
+        whitespace: whitespace.unwrap_or_default(),
+        context,
+    })
+}
+
+/// The context of the diff seen by a line command (`index.stage_lines`, `index.unstage_lines`,
+/// `worktree.discard_lines`), from its optional `whitespace` and `context` parameters: the
+/// context as in `diff.*`; a diff with whitespace ignored is refused
+/// ([`EngineError::InvalidParams`]): it hides lines that changed, a patch built from it would not
+/// describe the real change. `"whitespace"` is accepted only so that a caller can pass the options
+/// of the diff it shows and get this answer instead of "unknown field".
+fn check_line_options(
+    id: &'static str,
+    whitespace: Option<DiffWhitespace>,
+    context: Option<u32>,
+) -> Result<u32, EngineError> {
+    let options = diff_options(id, whitespace, context)?;
+    if !options.partial() {
+        return Err(EngineError::InvalidParams {
+            id,
+            reason: msg!("engine-lines-whitespace-ignored"),
+        });
+    }
+    Ok(options.context)
 }
 
 /// A file of [`DiffWithDigests`]: the fields of [`FileDiff`] and `digest`.
@@ -709,8 +780,11 @@ pub struct FileDiffWithDigest {
     /// The changes to the file.
     #[serde(flatten)]
     pub file: FileDiff,
-    /// [`file_digest`] of the file, to pass to `index.stage_lines`/`index.unstage_lines`.
-    pub digest: String,
+    /// [`file_digest_at`] of the file with the context of the diff, to pass (with that
+    /// `context`) to `index.stage_lines`/`index.unstage_lines`/`worktree.discard_lines`. Absent
+    /// when the diff was read with whitespace ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// The repo at `path`, opened: [`RepoOpenResult`].
@@ -800,6 +874,14 @@ pub struct DiffParams {
     /// Only this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<RepoPath>,
+    /// Whitespace differences: `"show"` (default), `"ignore_change"` (`git diff -b`) or
+    /// `"ignore_all"` (`git diff -w`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whitespace: Option<DiffWhitespace>,
+    /// Context lines around each change: default 3, `0..=100000` (the maximum is in practice the
+    /// whole file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
 }
 
 /// Parameters of `diff.commit`.
@@ -811,6 +893,14 @@ pub struct DiffCommitParams {
     /// Only this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<RepoPath>,
+    /// Whitespace differences: `"show"` (default), `"ignore_change"` (`git diff -b`) or
+    /// `"ignore_all"` (`git diff -w`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whitespace: Option<DiffWhitespace>,
+    /// Context lines around each change: default 3, `0..=100000` (the maximum is in practice the
+    /// whole file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
 }
 
 /// Parameters of `diff.range`.
@@ -828,6 +918,14 @@ pub struct DiffRangeParams {
     /// Only this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<RepoPath>,
+    /// Whitespace differences: `"show"` (default), `"ignore_change"` (`git diff -b`) or
+    /// `"ignore_all"` (`git diff -w`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whitespace: Option<DiffWhitespace>,
+    /// Context lines around each change: default 3, `0..=100000` (the maximum is in practice the
+    /// whole file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
 }
 
 /// Result of `diff.range`: the [`Diff`] (`files`, as in `diff.commit`) and the commits compared.
@@ -843,6 +941,12 @@ pub struct DiffRangeResult {
     /// The changed files.
     #[serde(flatten)]
     pub diff: Diff,
+    /// The options the diff was read with.
+    pub options: DiffOptions,
+    /// `false` when the diff was read with whitespace ignored: its lines cannot be staged,
+    /// unstaged or discarded (and no file has a `digest`). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
 }
 
 /// Like [`check_path`], for an optional path.
@@ -872,45 +976,67 @@ fn check_path(id: &'static str, path: RepoPath) -> Result<RepoPath, EngineError>
     Err(EngineError::InvalidParams { id, reason })
 }
 
-/// The JSON of a [`Diff`] with, in addition, in every file, the `digest` field ([`file_digest`]) to
-/// pass to `index.stage_lines`/`index.unstage_lines`: [`DiffWithDigests`].
-fn diff_with_digests(diff: Diff) -> Value {
+/// The JSON of a [`Diff`] read with `options` with, in addition, in every file, the `digest`
+/// field ([`file_digest_at`] with the context of the diff) to pass to
+/// `index.stage_lines`/`index.unstage_lines`/`worktree.discard_lines`: [`DiffWithDigests`]. With
+/// whitespace ignored no file has a digest and `partial` is `false`: no line patch can come from
+/// that diff.
+fn diff_with_digests(diff: Diff, options: DiffOptions) -> Value {
     let files = diff
         .files
         .into_iter()
         .map(|file| FileDiffWithDigest {
-            digest: file_digest(&file),
+            digest: options
+                .partial()
+                .then(|| file_digest_at(&file, options.context)),
             file,
         })
         .collect();
-    to_json(DiffWithDigests { files })
+    to_json(DiffWithDigests {
+        files,
+        options,
+        partial: partial_flag(options),
+    })
 }
 
-/// The [`Diff`] of the worktree against the index (unstaged changes): `{"files": [...]}`,
-/// each file with its `digest`. Untracked files do not appear.
-fn diff_worktree(s: &mut Session, DiffParams { path }: DiffParams) -> Out {
-    let path = check_opt_path("diff.worktree", path)?;
+/// The [`Diff`] of the worktree against the index (unstaged changes): `{"files": [...],
+/// "options"}`, each file with its `digest`. Untracked files do not appear.
+fn diff_worktree(s: &mut Session, p: DiffParams) -> Out {
+    const ID: &str = "diff.worktree";
+    let path = check_opt_path(ID, p.path)?;
+    let options = diff_options(ID, p.whitespace, p.context)?;
     Ok(diff_with_digests(
-        s.repo()?.diff(&DiffSpec::Worktree { path })?,
+        s.repo()?.diff_with(&DiffSpec::Worktree { path }, options)?,
+        options,
     ))
 }
 
 /// The [`Diff`] of the index against HEAD (staged changes), each file with its
 /// `digest`.
-fn diff_index(s: &mut Session, DiffParams { path }: DiffParams) -> Out {
-    let path = check_opt_path("diff.index", path)?;
+fn diff_index(s: &mut Session, p: DiffParams) -> Out {
+    const ID: &str = "diff.index";
+    let path = check_opt_path(ID, p.path)?;
+    let options = diff_options(ID, p.whitespace, p.context)?;
     Ok(diff_with_digests(
-        s.repo()?.diff(&DiffSpec::Index { path })?,
+        s.repo()?.diff_with(&DiffSpec::Index { path }, options)?,
+        options,
     ))
 }
 
 /// The [`Diff`] of commit `id` against the first parent (like
-/// `commit.show`).
-fn diff_commit(s: &mut Session, DiffCommitParams { id, path }: DiffCommitParams) -> Out {
-    let path = check_opt_path("diff.commit", path)?;
-    Ok(to_json(
-        s.repo()?.diff(&DiffSpec::Commit { rev: id, path })?,
-    ))
+/// `commit.show`): [`DiffResult`].
+fn diff_commit(s: &mut Session, p: DiffCommitParams) -> Out {
+    const ID: &str = "diff.commit";
+    let path = check_opt_path(ID, p.path)?;
+    let options = diff_options(ID, p.whitespace, p.context)?;
+    let diff = s
+        .repo()?
+        .diff_with(&DiffSpec::Commit { rev: p.id, path }, options)?;
+    Ok(to_json(DiffResult {
+        diff,
+        options,
+        partial: partial_flag(options),
+    }))
 }
 
 /// The [`Diff`] of `to` against `from`, or with `merge_base` against their merge base
@@ -923,8 +1049,11 @@ fn diff_range(s: &mut Session, params: DiffRangeParams) -> Out {
         to,
         merge_base,
         path,
+        whitespace,
+        context,
     } = params;
     let path = check_opt_path(ID, path)?;
+    let options = diff_options(ID, whitespace, context)?;
     let repo = s.repo()?;
     let commit = |rev: &str| {
         repo.commit_id(rev)?
@@ -945,16 +1074,21 @@ fn diff_range(s: &mut Session, params: DiffRangeParams) -> Out {
     } else {
         None
     };
-    let diff = repo.diff(&DiffSpec::Range {
-        from: base.unwrap_or(from_id),
-        to: to_id,
-        path,
-    })?;
+    let diff = repo.diff_with(
+        &DiffSpec::Range {
+            from: base.unwrap_or(from_id),
+            to: to_id,
+            path,
+        },
+        options,
+    )?;
     Ok(to_json(DiffRangeResult {
         from: from_id,
         to: to_id,
         base,
         diff,
+        options,
+        partial: partial_flag(options),
     }))
 }
 
@@ -1042,6 +1176,10 @@ mod snapshot_tests;
 #[cfg(test)]
 #[path = "builtin/range_tests.rs"]
 mod range_tests;
+
+#[cfg(test)]
+#[path = "builtin/diff_options_tests.rs"]
+mod diff_options_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1367,7 +1505,7 @@ mod tests {
             let diff: DiffWithDigests = same(r.run(id, &mut s, json!({})).unwrap());
             assert!(!diff.files.is_empty(), "{id}");
             for f in &diff.files {
-                assert_eq!(f.digest, file_digest(&f.file), "{id}");
+                assert_eq!(f.digest, Some(crate::file_digest(&f.file)), "{id}");
             }
             // Read as a plain `Diff`, the digests are ignored.
             let plain: Diff =
@@ -1709,7 +1847,7 @@ mod tests {
         let out = r
             .run("diff.index", &mut s, json!({ "path": [99, 97, 255] }))
             .unwrap();
-        assert_eq!(out, json!({ "files": [] }));
+        assert_eq!(out["files"], json!([]));
 
         let err = r
             .run("diff.commit", &mut s, json!({ "id": "missing" }))
@@ -1795,7 +1933,7 @@ mod tests {
             .unwrap();
         let file = &diff["files"][0];
         let parsed: FileDiff = serde_json::from_value(file.clone()).unwrap();
-        assert_eq!(file["digest"], file_digest(&parsed));
+        assert_eq!(file["digest"], crate::file_digest(&parsed));
         let all = r.run("diff.index", &mut s, json!({})).unwrap();
         assert!(
             all["files"]
@@ -2132,7 +2270,7 @@ mod tests {
     }
 
     fn to_json_diff(repo: &MemoryBackend, spec: DiffSpec) -> Value {
-        diff_with_digests(repo.diff(&spec).unwrap())
+        diff_with_digests(repo.diff(&spec).unwrap(), DiffOptions::default())
     }
 
     #[test]

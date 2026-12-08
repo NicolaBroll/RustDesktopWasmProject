@@ -176,6 +176,8 @@ impl CompareBox {
             to: open.to.rev.clone(),
             merge_base: open.merge_base,
             path: None,
+            whitespace: None,
+            context: None,
         });
         Some(Want {
             seq: self.seq,

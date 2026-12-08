@@ -226,6 +226,8 @@ fn a_stale_answer_is_dropped() {
         to: Oid::from_bytes([2; 20]),
         base: None,
         diff: project_domain::Diff { files: Vec::new() },
+        options: project_engine::DiffOptions::default(),
+        partial: None,
     };
     assert!(!b.receive(first, Ok(result.clone())));
     assert!(b.receive(second, Ok(result)));

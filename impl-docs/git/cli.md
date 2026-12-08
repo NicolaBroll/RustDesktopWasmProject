@@ -23,6 +23,11 @@ cargo run -p project-cli -- --repo . run --cmd 'repo.open={"path":"."}' --cmd re
 cargo run -p project-cli -- --repo . run --cmd 'repo.lfs_paths={"paths":["big.bin","README.md"]}' --cmd repo.lfs_status
 cargo run -p project-cli -- --repo . run --cmd 'commit.show={"id":"HEAD"}'
 cargo run -p project-cli -- --repo . run --cmd diff.worktree --cmd 'diff.commit={"id":"HEAD","path":"README.md"}'
+# diff options: whitespace ignored ("ignore_change" = git diff -b, "ignore_all" = -w) and context
+# lines (0..=100000, 100000 = whole file); the result says them back in "options", and with
+# whitespace ignored has "partial":false and no "digest"
+cargo run -p project-cli -- --repo . run --cmd 'diff.worktree={"path":"README.md","whitespace":"ignore_all"}' --cmd 'diff.index={"context":10}'
+cargo run -p project-cli -- --repo . run --cmd 'diff.commit={"id":"HEAD","whitespace":"ignore_change","context":0}' --cmd 'diff.range={"from":"HEAD~5","to":"HEAD","context":100000}'
 # compare two revisions: directly, or what `dev` brings since it left `master` (with "base")
 cargo run -p project-cli -- --repo . run --cmd 'diff.range={"from":"HEAD~5","to":"HEAD"}'
 cargo run -p project-cli -- --repo . run --cmd 'diff.range={"from":"master","to":"dev","merge_base":true,"path":"README.md"}'
@@ -34,6 +39,9 @@ cargo run -p project-cli -- --repo . run --cmd 'file.log={"path":"README.md","li
 cargo run -p project-cli -- --repo . run --cmd 'index.stage={"paths":["README.md"]}' --cmd 'index.unstage={"paths":["README.md"]}'
 # lines: numbers and `digest` come from the file's diff, then
 cargo run -p project-cli -- --repo . run --cmd 'index.stage_lines={"path":"README.md","lines":[{"new":3}],"digest":"<from diff.worktree>"}'
+# lines chosen on a diff read with another context: the same "context" (the digest is the one of that
+# diff); a diff with whitespace ignored has no digest and its lines cannot be staged or discarded
+cargo run -p project-cli -- --repo . run --cmd 'index.unstage_lines={"path":"README.md","lines":[{"new":3}],"digest":"<from diff.index with context 10>","context":10}'
 # commit of what is staged; amending an already published commit also needs "confirm":true
 cargo run -p project-cli -- --repo . run --cmd 'commit.create={"message":"Title\n\nBody"}'
 cargo run -p project-cli -- --repo . run --cmd 'commit.create={"message":"Fixed title","amend":true}'

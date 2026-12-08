@@ -145,6 +145,8 @@ impl Discard {
                 path: path.clone(),
                 lines: pick.lines.clone(),
                 digest: pick.digest.clone(),
+                context: None,
+                whitespace: None,
                 confirm,
             }),
             _ => params(&self.paths, confirm),

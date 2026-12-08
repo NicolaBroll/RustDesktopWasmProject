@@ -37,14 +37,14 @@ pub use worktree::{MEMORY_MAIN_WORKTREE, MemoryWorktree};
 use super::line_diff;
 use super::{
     BlameQuery, BranchDeleted, CommitOutcome, CommitRequest, ConfigEntry, ConflictResolution,
-    ConflictResolved, ConflictVersions, DiffSpec, DiscardOutcome, DiscardedFile, FetchOutcome,
-    FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex, GitMaintenance, GitOperations,
-    GitRead, GitRefs, GitRemotes, GitStash, HeadState, LineSelection, LogQuery, MergeAborted,
-    MergeOutcome, MergeRequest, OperationState, PickKind, PickRequest, PullOutcome, PullRequest,
-    PullSettings, PushOutcome, PushRequest, RebaseRequest, RefRestore, RemoteBranchDelete,
-    RemoteBranchDeleted, RemoteSnapshot, RemoteTagDelete, RepoOpener, RestoreOutcome,
-    StagedVersion, StashApplied, StashApply, StashDrop, StashDropped, StashEntry, StashPush,
-    TagPush, TagPushed, UpstreamConfig, WorktreeRestore,
+    ConflictResolved, ConflictVersions, DiffOptions, DiffSpec, DiscardOutcome, DiscardedFile,
+    FetchOutcome, FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex, GitMaintenance,
+    GitOperations, GitRead, GitRefs, GitRemotes, GitStash, HeadState, LineSelection, LogQuery,
+    MergeAborted, MergeOutcome, MergeRequest, OperationState, PickKind, PickRequest, PullOutcome,
+    PullRequest, PullSettings, PushOutcome, PushRequest, RebaseRequest, RefRestore,
+    RemoteBranchDelete, RemoteBranchDeleted, RemoteSnapshot, RemoteTagDelete, RepoOpener,
+    RestoreOutcome, StagedVersion, StashApplied, StashApply, StashDrop, StashDropped, StashEntry,
+    StashPush, TagPush, TagPushed, UpstreamConfig, WorktreeRestore,
 };
 use super::{
     CloneOutcome, CloneRequest, Identity, IdentityFile, IdentityKey, IdentityPair, InitRequest,
@@ -479,6 +479,7 @@ fn file_diff<'a>(
     similarity: Option<u8>,
     old: Option<Side<'a>>,
     new: Option<Side<'a>>,
+    options: DiffOptions,
 ) -> FileDiff {
     let zero = Oid::from_bytes([0; Oid::LEN]);
     let mut file = FileDiff {
@@ -516,7 +517,7 @@ fn file_diff<'a>(
     match (content(old), content(new)) {
         // Like git: binary if there is a NUL in the first 8000 bytes.
         (Some(o), Some(n)) if !is_binary(o) && !is_binary(n) => {
-            file.hunks = line_diff::hunks(o, n);
+            file.hunks = line_diff::hunks_with(o, n, options);
         }
         _ => file.binary = true,
     }
@@ -561,17 +562,17 @@ impl MemoryBackend {
     }
 
     /// The files of commit `rev` relative to the first parent, from the files of `show_commit`.
-    fn commit_diff(&self, rev: &str) -> Result<Vec<FileDiff>, EngineError> {
+    fn commit_diff(&self, rev: &str, options: DiffOptions) -> Result<Vec<FileDiff>, EngineError> {
         let details = self.show_commit(rev)?;
-        Ok(self.changes_diff(&details.files))
+        Ok(self.changes_diff(&details.files, options))
     }
 
     /// Commit `to` relative to commit `from`, from their trees. Renames: only exact ones (a
     /// deleted file and an added file with the same blob), paired by path order.
-    fn range_diff(&self, from: Oid, to: Oid) -> Vec<FileDiff> {
+    fn range_diff(&self, from: Oid, to: Oid, options: DiffOptions) -> Vec<FileDiff> {
         // `from` is the first parent: the changes of the commit (with its renames), as `diff.commit`.
         if self.commits.get(&to).and_then(|c| c.parents.first()) == Some(&from) {
-            return self.changes_diff(self.changes.get(&to).map_or(&[], Vec::as_slice));
+            return self.changes_diff(self.changes.get(&to).map_or(&[], Vec::as_slice), options);
         }
         let mut changes = commit::tree_changes(&self.tree_at(from), &self.tree_at(to));
         let mut i = 0;
@@ -601,11 +602,11 @@ impl MemoryBackend {
                 None => i += 1,
             }
         }
-        self.changes_diff(&changes)
+        self.changes_diff(&changes, options)
     }
 
     /// The [`FileDiff`]s of the files `changes`, with the contents of the known blobs.
-    fn changes_diff(&self, changes: &[ChangedFile]) -> Vec<FileDiff> {
+    fn changes_diff(&self, changes: &[ChangedFile], options: DiffOptions) -> Vec<FileDiff> {
         changes
             .iter()
             .map(|f| {
@@ -616,13 +617,14 @@ impl MemoryBackend {
                     f.score,
                     self.side(f.old_mode, f.old_oid),
                     self.side(f.new_mode, f.new_oid),
+                    options,
                 )
             })
             .collect()
     }
 
     /// Index relative to HEAD, from the status entries.
-    fn index_diff(&self) -> Vec<FileDiff> {
+    fn index_diff(&self, options: DiffOptions) -> Vec<FileDiff> {
         let mut files = Vec::new();
         for entry in &self.entries {
             let (info, original, score) = match &entry.kind {
@@ -658,13 +660,14 @@ impl MemoryBackend {
                 score,
                 old,
                 new,
+                options,
             ));
         }
         files
     }
 
     /// Worktree relative to the index, from the status entries and the worktree files.
-    fn worktree_diff(&self) -> Vec<FileDiff> {
+    fn worktree_diff(&self, options: DiffOptions) -> Vec<FileDiff> {
         let mut files = Vec::new();
         for entry in &self.entries {
             let info = match &entry.kind {
@@ -703,6 +706,7 @@ impl MemoryBackend {
                 None,
                 old,
                 new,
+                options,
             ));
         }
         files
@@ -857,13 +861,24 @@ impl GitRead for MemoryBackend {
         })
     }
 
-    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError> {
+    fn diff_with(&self, spec: &DiffSpec, options: DiffOptions) -> Result<Diff, EngineError> {
         let mut files = match spec {
-            DiffSpec::Worktree { .. } => self.worktree_diff(),
-            DiffSpec::Index { .. } => self.index_diff(),
-            DiffSpec::Commit { rev, .. } => self.commit_diff(rev)?,
-            DiffSpec::Range { from, to, .. } => self.range_diff(*from, *to),
+            DiffSpec::Worktree { .. } => self.worktree_diff(options),
+            DiffSpec::Index { .. } => self.index_diff(options),
+            DiffSpec::Commit { rev, .. } => self.commit_diff(rev, options)?,
+            DiffSpec::Range { from, to, .. } => self.range_diff(*from, *to, options),
         };
+        if !options.partial() {
+            // Like `git diff -w`: a file whose changes are all hidden is not listed, unless
+            // something else changed (mode, rename, added or deleted file).
+            files.retain(|f| {
+                f.binary
+                    || !f.hunks.is_empty()
+                    || f.change != Change::Modified
+                    || f.old_mode != f.new_mode
+                    || f.old_oid == f.new_oid
+            });
+        }
         if let Some(path) = spec.path() {
             files.retain(|f| f.new_path == *path || f.old_path == *path);
         }

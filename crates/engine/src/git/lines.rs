@@ -12,7 +12,8 @@
 //! `git apply` looks for a hunk's preimage even far from the written position, and a hunk
 //! without trailing context is anchored at the end of the file: with a zero-context diff
 //! (`diff.context=0` in the configuration) an insertion in the middle of the file ended up at the end and the
-//! command succeeded. Now the context is fixed (`--unified=3` in `DIFF_ARGS`), [`line_patch`]
+//! command succeeded. Now the context of the diff a patch is built from is fixed (`--unified=3`
+//! in `DIFF_ARGS`, whatever context the user reads the diff with, see below), [`line_patch`]
 //! rejects patches with unanchored hunks and [`apply_patch`] applies each hunk only at its
 //! position, on the blob of the index entry the diff was computed from (checked
 //! by the backend): the result is exactly what the selection describes.
@@ -33,8 +34,28 @@
 //! way. The parameter is mandatory: without it, a selection made on an old diff
 //! would be applied to different lines without anyone noticing, and whoever chooses the lines
 //! has anyway just read the diff (the numbers come from there).
+//!
+//! # Diff options (S66)
+//!
+//! The user may read the diff with another number of context lines (`"context"` of `diff.*`):
+//! the selection then carries that context ([`LineSelection::context`]), the backend rereads the
+//! diff **with it** and checks the digest against that diff ([`file_digest_at`], which also covers
+//! the context: a digest taken with one context never matches a diff reread with another, even
+//! when the two diffs happen to be equal). The patch, however, is **always built from the diff
+//! with the standard three lines of context** ([`reread_line_patch`] reads it too): the line
+//! numbers of a selection are positions in the two files and do not depend on the context, so the
+//! selection picks the same changed lines there, and the patch (anchored hunks, strict applier)
+//! is byte for byte the one the same selection gives with the default context. A zero-context
+//! diff is thus never turned into a patch, whatever the user reads. The two reads must describe
+//! the same change (same paths, modes, ids and changed lines): otherwise the file changed in
+//! between and it is [`EngineError::StaleDiff`].
+//!
+//! A diff read with whitespace ignored (`git diff -b`/`-w`) is not the change: lines that differ
+//! only in whitespace are missing from it and its context is the text of the new side. No patch
+//! can come from it: `diff.*` returns no digest for it, the line commands refuse the option, and
+//! the diffs read here always show whitespace.
 
-use super::DiffSpec;
+use super::{DiffOptions, DiffSpec, GitRead};
 use crate::{EngineError, Message};
 use project_domain::{
     Change, Diff, DomainError, FileDiff, LineKind, LineRef, PatchDirection, RepoPath, build_patch,
@@ -54,6 +75,9 @@ pub struct LineSelection {
     /// [`PatchDirection::Stage`]: lines of `diff.worktree`; [`PatchDirection::Unstage`]: lines
     /// of `diff.index`.
     pub direction: PatchDirection,
+    /// The context lines of the diff seen (`"context"` of `diff.*`; [`DiffOptions::DEFAULT_CONTEXT`]
+    /// if the caller did not choose): the digest is checked against the diff reread with it.
+    pub context: u32,
 }
 
 impl LineSelection {
@@ -80,12 +104,31 @@ impl LineSelection {
 /// `diff.worktree` and `diff.index` for every file (`digest`); a `FileDiff` reread from the JSON of
 /// those commands gives the same digest. It is not a cryptographic hash: it serves to recognize a changed
 /// diff, not to defend against someone deliberately building two diffs with the same digest.
+///
+/// It is the digest of a diff read with the default context: [`file_digest_at`] with
+/// [`DiffOptions::DEFAULT_CONTEXT`].
 pub fn file_digest(file: &FileDiff) -> String {
+    file_digest_at(file, DiffOptions::DEFAULT_CONTEXT)
+}
+
+/// [`file_digest`] of a `FileDiff` read with `context` lines of context (`"context"` of `diff.*`,
+/// whitespace shown): the context is part of what is hashed, so the digest of a diff read with
+/// one context is never the digest of a diff read with another, even if the two `FileDiff`s are
+/// equal (a short file, whole in both). With the default context the value is the one
+/// [`file_digest`] always gave.
+pub fn file_digest_at(file: &FileDiff, context: u32) -> String {
     const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
     let json = serde_json::to_vec(file).expect("the domain types are serializable");
+    // The JSON never contains a NUL byte: the suffix cannot be confused with its end.
+    let suffix = if context == DiffOptions::DEFAULT_CONTEXT {
+        String::new()
+    } else {
+        format!("\0context={context}")
+    };
     let hash = json
         .iter()
+        .chain(suffix.as_bytes())
         .fold(OFFSET, |h, &b| (h ^ u128::from(b)).wrapping_mul(PRIME));
     format!("{hash:032x}")
 }
@@ -123,8 +166,10 @@ impl LinePatch {
     }
 }
 
-/// Picks in `diff` (the diff of [`LineSelection::diff_spec`] just reread) the selection's file,
-/// checks that it is the one seen and builds the patch.
+/// Picks in `diff` (the diff of [`LineSelection::diff_spec`] just reread **with the default
+/// options**) the selection's file, checks that it is the one seen and builds the patch. The
+/// backends call [`reread_line_patch`], which also covers a selection made on a diff with another
+/// context.
 ///
 /// - The file is the one whose new path equals `path`; if none, the one with the old
 ///   path (a rename requested with the old name). Two files on the same path (type change,
@@ -141,7 +186,8 @@ pub fn line_patch(diff: &Diff, selection: &LineSelection) -> Result<LinePatch, E
         PatchDirection::Stage => msg!("engine-lines-no-unstaged"),
         PatchDirection::Unstage => msg!("engine-lines-no-staged"),
     };
-    let file = pick_file(diff, &selection.path, &selection.digest, no_file)?;
+    let file = pick_file(diff, &selection.path, no_file)?;
+    check_digest(file, &selection.path, &selection.digest, DEFAULT)?;
     patch_of(
         file,
         &selection.path,
@@ -149,6 +195,110 @@ pub fn line_patch(diff: &Diff, selection: &LineSelection) -> Result<LinePatch, E
         selection.direction,
         selection.command_id(),
     )
+}
+
+const DEFAULT: u32 = DiffOptions::DEFAULT_CONTEXT;
+
+/// Rereads the diff the selection was made on and builds its patch: what
+/// [`GitIndex::apply_lines`](super::GitIndex::apply_lines) does first, in every backend.
+///
+/// With the default context it is one read and [`line_patch`]. With another context (see the
+/// module documentation): the diff is reread with that context and the digest checked against it;
+/// then the diff with the default context is read and must describe the same change
+/// ([`EngineError::StaleDiff`] otherwise); the patch is built from the latter, so it is the patch
+/// the same lines give with the default context. Whitespace is always shown in both reads.
+/// The [`LinePatch::file`] returned is the file of the default-context diff.
+pub fn reread_line_patch<R: GitRead + ?Sized>(
+    repo: &R,
+    selection: &LineSelection,
+) -> Result<LinePatch, EngineError> {
+    let no_file = || match selection.direction {
+        PatchDirection::Stage => msg!("engine-lines-no-unstaged"),
+        PatchDirection::Unstage => msg!("engine-lines-no-staged"),
+    };
+    let spec = selection.diff_spec();
+    let file = reread_file(
+        repo,
+        &spec,
+        &selection.path,
+        &selection.digest,
+        selection.context,
+        no_file,
+    )?;
+    patch_of(
+        &file,
+        &selection.path,
+        &selection.lines,
+        selection.direction,
+        selection.command_id(),
+    )
+}
+
+/// [`reread_line_patch`] for `worktree.discard_lines` ([`discard_line_patch`]).
+pub fn reread_discard_line_patch<R: GitRead + ?Sized>(
+    repo: &R,
+    selection: &DiscardLines,
+) -> Result<LinePatch, EngineError> {
+    let file = reread_file(
+        repo,
+        &selection.diff_spec(),
+        &selection.path,
+        &selection.digest,
+        selection.context,
+        || msg!("engine-lines-no-unstaged"),
+    )?;
+    discard_patch_of(&file, selection)
+}
+
+/// The file at `path` of the diff `spec` with the default context, after checking that the diff
+/// reread with `context` lines of context is the one of `digest`.
+fn reread_file<R: GitRead + ?Sized>(
+    repo: &R,
+    spec: &DiffSpec,
+    path: &RepoPath,
+    digest: &str,
+    context: u32,
+    no_file: impl Fn() -> Message,
+) -> Result<FileDiff, EngineError> {
+    let seen = repo.diff_with(spec, DiffOptions::with_context(context))?;
+    let seen = pick_file(&seen, path, no_file())?;
+    check_digest(seen, path, digest, context)?;
+    if context == DEFAULT {
+        return Ok(seen.clone());
+    }
+    let standard = repo.diff_with(spec, DiffOptions::default())?;
+    let file = pick_file(&standard, path, no_file())?;
+    if !same_change(seen, file) {
+        return Err(EngineError::StaleDiff {
+            path: path.to_string(),
+            reason: msg!("engine-lines-diff-changed"),
+        });
+    }
+    Ok(file.clone())
+}
+
+/// True if two diffs of the same file, read with different contexts, describe the same change:
+/// same paths, kind, modes and ids, and the same changed lines (numbers and bytes). Only the
+/// context lines around them may differ.
+fn same_change(a: &FileDiff, b: &FileDiff) -> bool {
+    let changed = |f: &'_ FileDiff| -> Vec<project_domain::Line> {
+        f.hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter(|l| l.kind != LineKind::Context)
+            .cloned()
+            .collect()
+    };
+    a.old_path == b.old_path
+        && a.new_path == b.new_path
+        && a.change == b.change
+        && a.similarity == b.similarity
+        && a.old_mode == b.old_mode
+        && a.new_mode == b.new_mode
+        && a.old_oid == b.old_oid
+        && a.new_oid == b.new_oid
+        && a.binary == b.binary
+        && changed(a) == changed(b)
 }
 
 /// The lines to discard from the worktree (`worktree.discard_lines`): the chosen changed lines
@@ -161,6 +311,8 @@ pub struct DiscardLines {
     pub lines: Vec<LineRef>,
     /// The [`file_digest`] of the `FileDiff` the lines come from.
     pub digest: String,
+    /// The context lines of the diff seen, as [`LineSelection::context`].
+    pub context: u32,
 }
 
 impl DiscardLines {
@@ -184,12 +336,14 @@ impl DiscardLines {
 /// whole file.
 pub fn discard_line_patch(diff: &Diff, selection: &DiscardLines) -> Result<LinePatch, EngineError> {
     let path = &selection.path;
-    let file = pick_file(
-        diff,
-        path,
-        &selection.digest,
-        msg!("engine-lines-no-unstaged"),
-    )?;
+    let file = pick_file(diff, path, msg!("engine-lines-no-unstaged"))?;
+    check_digest(file, path, &selection.digest, DEFAULT)?;
+    discard_patch_of(file, selection)
+}
+
+/// The patch of [`discard_line_patch`] for `file`, already checked against the digest.
+fn discard_patch_of(file: &FileDiff, selection: &DiscardLines) -> Result<LinePatch, EngineError> {
+    let path = &selection.path;
     if file.change != Change::Modified || file.old_path != file.new_path {
         return Err(EngineError::NotAllowed(msg!(
             "engine-discard-lines-whole-file",
@@ -205,11 +359,10 @@ pub fn discard_line_patch(diff: &Diff, selection: &DiscardLines) -> Result<LineP
     )
 }
 
-/// The file of `diff` at `path` (see [`line_patch`]), if its digest is `digest`.
+/// The file of `diff` at `path` (see [`line_patch`]).
 fn pick_file<'a>(
     diff: &'a Diff,
     path: &RepoPath,
-    digest: &str,
     no_file: Message,
 ) -> Result<&'a FileDiff, EngineError> {
     let by_new: Vec<&FileDiff> = diff.files.iter().filter(|f| f.new_path == *path).collect();
@@ -233,13 +386,24 @@ fn pick_file<'a>(
             )));
         }
     };
-    if file_digest(file) != digest {
+    Ok(file)
+}
+
+/// `file`, read with `context` lines of context, is the diff of `digest`: otherwise
+/// [`EngineError::StaleDiff`].
+fn check_digest(
+    file: &FileDiff,
+    path: &RepoPath,
+    digest: &str,
+    context: u32,
+) -> Result<(), EngineError> {
+    if file_digest_at(file, context) != digest {
         return Err(EngineError::StaleDiff {
             path: path.to_string(),
             reason: msg!("engine-lines-diff-changed"),
         });
     }
-    Ok(file)
+    Ok(())
 }
 
 /// The patch of `lines` of `file` in `direction`, anchored (see [`line_patch`]).
@@ -410,6 +574,7 @@ mod tests {
             lines,
             digest: file_digest(&diff.files[0]),
             direction,
+            context: 3,
         }
     }
 
@@ -429,6 +594,52 @@ mod tests {
         // Or a line number.
         let c = diff(&MODIFIED.replace("@@ -1,3 +1,3 @@", "@@ -2,3 +2,3 @@"));
         assert_ne!(file_digest(&c.files[0]), d);
+    }
+
+    #[test]
+    fn digest_covers_the_context_and_is_unchanged_for_the_default() {
+        let a = diff(MODIFIED);
+        let file = &a.files[0];
+        assert_eq!(
+            file_digest_at(file, DiffOptions::DEFAULT_CONTEXT),
+            file_digest(file)
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for context in [0, 1, 2, 3, 4, 10, 30, 31, DiffOptions::MAX_CONTEXT] {
+            assert!(
+                seen.insert(file_digest_at(file, context)),
+                "context {context}"
+            );
+        }
+    }
+
+    /// Two reads of the same change with different contexts differ only in context lines;
+    /// another id, mode or changed line is another change.
+    #[test]
+    fn same_change_ignores_only_the_context() {
+        let three = diff(MODIFIED);
+        let zero = diff(
+            &MODIFIED
+                .replace("@@ -1,3 +1,3 @@", "@@ -2 +2 @@")
+                .replace("\x20a\n", "")
+                .replace("\x20c\n", ""),
+        );
+        let (three, zero) = (&three.files[0], &zero.files[0]);
+        assert_ne!(three, zero);
+        assert!(same_change(three, zero));
+        for other in [
+            MODIFIED.replace("+B", "+C"),
+            MODIFIED.replace("..2222", "..3222"),
+            MODIFIED.replace("1111.", "1113."),
+            MODIFIED.replace("@@ -1,3 +1,3 @@", "@@ -2,3 +2,3 @@"),
+            MODIFIED.replace("b/f", "b/g").replace("a/f", "a/g"),
+        ] {
+            let other = diff(&other);
+            assert!(!same_change(three, &other.files[0]), "{other:?}");
+        }
+        let mut mode = three.clone();
+        mode.new_mode = Some(0o100755);
+        assert!(!same_change(three, &mode));
     }
 
     #[test]

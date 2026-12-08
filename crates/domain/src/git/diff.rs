@@ -67,10 +67,11 @@ use serde::{Deserialize, Serialize};
 ///   `diff.submodule=log`, which would write the list of commits instead of the diff;
 /// - `--no-relative`: paths from the repo root even with `diff.relative=true`;
 /// - `--unified=3`: three context lines even with `diff.context=0` (or another value) in the
-///   configuration. The displayed diff, its digest and the line patches built from it
-///   (`build_patch`) thus always have the same context, and a hunk without context at the start or
-///   end means it touches the start or end of the file: without context an insert-only hunk
-///   (`@@ -2,0 +3 @@`) no longer says where it goes, and `git apply` would anchor it elsewhere.
+///   configuration. The line patches (`build_patch`) are always built from a diff with this
+///   context, where a hunk without context at the start or end means it touches the start or end
+///   of the file: without context an insert-only hunk (`@@ -2,0 +3 @@`) no longer says where it
+///   goes, and `git apply` would anchor it elsewhere. A diff that is only displayed may ask for
+///   another context with a later `--unified=<n>` (the `"context"` parameter of `diff.*`).
 pub const DIFF_ARGS: &[&str] = &[
     "--no-color",
     "--no-ext-diff",

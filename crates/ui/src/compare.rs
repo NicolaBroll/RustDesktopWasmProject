@@ -176,6 +176,9 @@ impl CompareBox {
             to: open.to.rev.clone(),
             merge_base: open.merge_base,
             path: None,
+            // The list of the changed files: every file that differs is in it, whatever the
+            // diff options (S66) hide. The diff of a file opened from the list follows them
+            // ([`crate::diff::DiffTarget::request`]).
             whitespace: None,
             context: None,
         });

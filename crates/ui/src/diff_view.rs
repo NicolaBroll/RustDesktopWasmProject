@@ -27,8 +27,9 @@ pub(crate) struct LinesUi<'a> {
     pub can_write: bool,
     /// Shows "Back" (closes the diff): not in the file history, where the list stays beside it.
     pub back: bool,
-    /// Side by side (`true`) or unified: a setting, the toolbar changes it.
-    pub split: bool,
+    /// The layout (side by side or unified) and the options of the diffs: settings, the toolbar
+    /// and its options menu change them.
+    pub prefs: settings::DiffPrefs,
 }
 
 /// The partial selection for the loaded diff: whether it is possible, and the buttons.
@@ -63,10 +64,25 @@ pub(crate) fn diff_panel(
         }
         _ => None,
     };
-    let split = lines_ui.split;
-    toolbar(ui, target, pane, lines_ui.back, split, actions);
+    let split = lines_ui.prefs.split;
+    let marked = toolbar(ui, target, pane, lines_ui.back, lines_ui.prefs, actions);
+    let blocked = state.as_ref().and_then(|s| s.buttons).filter(|b| b.blocked);
+    if !marked && blocked.is_none() {
+        // A bar too narrow for the mark, and no line below that says it: the mark gets a line
+        // of its own, so a diff with whitespace ignored always says so.
+        ui.horizontal(whitespace_badge);
+    }
     if let Some(state) = &state {
-        if split {
+        if let Some(b) = blocked {
+            // Whitespace ignored: no line can be written, in either layout. Say how to get the
+            // buttons back, where the hint on selecting lines would be.
+            ui.horizontal(|ui| {
+                ui.set_min_height(ui.spacing().interact_size.y);
+                let reason = lines::whitespace_reason(b.direction);
+                ui.add(egui::Label::new(egui::RichText::new(&reason).weak()).truncate())
+                    .on_hover_text(reason);
+            });
+        } else if split {
             // The rows are selected in the unified view: here the hunks only.
             if state.buttons.is_some() {
                 ui.add(
@@ -98,6 +114,12 @@ pub(crate) fn diff_panel(
         }
         Pane::Loaded(target, doc) if doc.diff.files.is_empty() => {
             let text = match target.source {
+                // Maybe nothing is left because whitespace is ignored: say so, not "no
+                // changes" (the answer does not tell the two apart).
+                DiffSource::Worktree if doc.whitespace_ignored() => {
+                    tr!("diff-empty-worktree-whitespace")
+                }
+                _ if doc.whitespace_ignored() => tr!("diff-empty-whitespace"),
                 DiffSource::Worktree => tr!("diff-empty-worktree"),
                 _ => tr!("diff-empty"),
             };
@@ -117,16 +139,25 @@ pub(crate) fn diff_panel(
     }
 }
 
+/// The room the diff bar keeps for the path and the counters before it shows the "Whitespace
+/// ignored" mark next to them.
+const MARK_RESERVE: f32 = 170.0;
+
 /// Close, path and commit, rows added and removed. The counters and the view toggles keep
 /// their place on the right; path and description are cut before them.
+///
+/// Returns `false` if the diff on screen was read with whitespace ignored and the bar had no
+/// room to say so (the options button is highlighted all the same).
 fn toolbar(
     ui: &mut Ui,
     target: &DiffTarget,
     pane: Pane<'_>,
     back: bool,
-    split: bool,
+    prefs: settings::DiffPrefs,
     actions: &mut Vec<Action>,
-) {
+) -> bool {
+    let split = prefs.split;
+    let mut marked = true;
     ui.horizontal(|ui| {
         if back {
             if ui
@@ -149,6 +180,19 @@ fn toolbar(
                     actions.push(Action::Settings(settings::Action::Change(
                         settings::Change::DiffSplit(value),
                     )));
+                }
+            }
+            // What the diff on screen was read with: while another is on its way the mark
+            // still describes the lines shown.
+            let ignored = match pane {
+                Pane::Loaded(_, doc) => doc.whitespace_ignored(),
+                _ => false,
+            };
+            options_menu(ui, prefs, ignored, actions);
+            if ignored {
+                marked = whitespace_badge_width(ui) + MARK_RESERVE <= ui.available_width();
+                if marked {
+                    whitespace_badge(ui);
                 }
             }
             if let Pane::Loaded(_, doc) = pane
@@ -200,6 +244,88 @@ fn toolbar(
             });
         });
     });
+    marked
+}
+
+/// The options menu of the diff bar (S66): whitespace shown or ignored, the context lines. A
+/// choice is a setting, the same for every diff of the app; the open diff is read again with it.
+/// With whitespace `ignored` in the diff on screen the button stays highlighted.
+fn options_menu(ui: &mut Ui, prefs: settings::DiffPrefs, ignored: bool, actions: &mut Vec<Action>) {
+    use settings::{Change, Context, Whitespace};
+    let button = egui::Button::selectable(ignored, icons::text(icons::MORE, 14.0));
+    let mut change = None;
+    egui::containers::menu::MenuButton::from_button(button)
+        .ui(ui, |ui| {
+            let whitespace = [
+                (
+                    Whitespace::IgnoreChange,
+                    tr!("diff-options-ignore-change"),
+                    tr!("diff-options-ignore-change-hint"),
+                ),
+                (
+                    Whitespace::IgnoreAll,
+                    tr!("diff-options-ignore-all"),
+                    tr!("diff-options-ignore-all-hint"),
+                ),
+            ];
+            for (value, label, hint) in whitespace {
+                let mut on = prefs.whitespace == value;
+                if ui.checkbox(&mut on, label).on_hover_text(hint).clicked() {
+                    // Ticking one unticks the other; unticking shows whitespace again.
+                    let value = if on { value } else { Whitespace::Show };
+                    change = Some(Change::DiffWhitespace(value));
+                }
+            }
+            ui.separator();
+            ui.weak(tr!("diff-options-context"));
+            for context in Context::ALL {
+                let label = match context {
+                    Context::WholeFile => tr!("diff-options-context-all"),
+                    _ => tr!("diff-options-context-lines", n = context.lines()),
+                };
+                let chosen = prefs.context == context;
+                if ui.radio(chosen, label).clicked() && !chosen {
+                    change = Some(Change::DiffContext(context));
+                }
+            }
+        })
+        .0
+        .on_hover_text(tr!("diff-options-hint"));
+    if let Some(change) = change {
+        actions.push(Action::Settings(settings::Action::Change(change)));
+    }
+}
+
+/// Space between the text of [`whitespace_badge`] and its border, on each side.
+const BADGE_MARGIN: i8 = 4;
+
+/// The width [`whitespace_badge`] takes in the bar, with the space before the next widget.
+fn whitespace_badge_width(ui: &Ui) -> f32 {
+    let text = egui::RichText::new(tr!("diff-whitespace-ignored")).small();
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Small,
+    );
+    galley.size().x + 2.0 * f32::from(BADGE_MARGIN) + ui.spacing().item_spacing.x
+}
+
+/// The mark of a diff read with whitespace ignored, in the diff bar: what is on screen is not
+/// the whole change.
+fn whitespace_badge(ui: &mut Ui) {
+    let warn = ui.visuals().warn_fg_color;
+    let text = egui::RichText::new(tr!("diff-whitespace-ignored"))
+        .small()
+        .color(warn);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, warn.gamma_multiply(0.6)))
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(BADGE_MARGIN, 0))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(text).selectable(false))
+                .on_hover_text(tr!("diff-whitespace-ignored-hint"));
+        });
 }
 
 /// Under the diff bar: the buttons for the selected rows, how to select them, or why the
@@ -241,22 +367,18 @@ fn lines_bar(ui: &mut Ui, state: &LineState<'_>, actions: &mut Vec<Action>) {
         let button = ui
             .add_enabled(b.selected, egui::Button::new(label))
             .on_hover_text(help)
-            .on_disabled_hover_text(tr!("diff-wait-write"));
+            .on_disabled_hover_text(b.disabled_reason());
         if button.clicked() {
             actions.push(Action::Lines(lines::Action::Selected));
         }
-        if let Some(allowed) = b.discard {
+        if b.discard.is_some() {
             let discard = ui
                 .add_enabled(
                     b.discard_selected(),
                     egui::Button::new(tr!("diff-discard-selected", n = b.count)),
                 )
                 .on_hover_text(tr!("diff-discard-selected-hint"))
-                .on_disabled_hover_text(if allowed {
-                    tr!("diff-wait-write")
-                } else {
-                    lines::discard_unavailable()
-                });
+                .on_disabled_hover_text(b.discard_disabled_reason());
             if discard.clicked() {
                 actions.push(Action::Lines(lines::Action::DiscardSelected));
             }
@@ -483,22 +605,18 @@ fn hunk_button(
         }
     };
     // Right to left: "Discard hunk…" is the rightmost, "Stage hunk" next to it.
-    let discard = b.discard.map(|allowed| {
+    let discard = b.discard.map(|_| {
         cell.add_enabled(
             b.discard_hunk(),
             egui::Button::new(tr!("diff-discard-hunk")).small(),
         )
         .on_hover_text(tr!("diff-discard-hunk-hint"))
-        .on_disabled_hover_text(if allowed {
-            tr!("diff-wait-write")
-        } else {
-            lines::discard_unavailable()
-        })
+        .on_disabled_hover_text(b.discard_disabled_reason())
     });
     let button = cell
         .add_enabled(b.hunks, egui::Button::new(label).small())
         .on_hover_text(help)
-        .on_disabled_hover_text(tr!("diff-wait-write"));
+        .on_disabled_hover_text(b.disabled_reason());
     let strip = Rect::from_x_y_ranges(button.rect.left() - 2.0 * PAD..=right + PAD, rect.y_range());
     // The hunk color is translucent: on the panel color, so the text under it is hidden.
     let under = egui::Shape::rect_filled(strip, 0.0, ui.visuals().panel_fill);

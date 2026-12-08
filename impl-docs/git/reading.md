@@ -177,6 +177,28 @@ collapsed and trailing whitespace dropped; hunks merged when at most `2 × conte
 apart). Tests: `crates/git/tests/diff_options.rs`, `crates/engine/src/git/memory/diff_options_tests.rs`,
 `crates/engine/src/builtin/diff_options_tests.rs`.
 
+**In the UI.** The options are two settings of the app (`diff_whitespace`, `diff_context` in
+`crates/ui/src/settings.rs`: per app, not per repo or tab; an unknown saved value is the
+default), chosen in the "⋯" menu of the diff bar (`options_menu` in `diff_view.rs`): two
+checkboxes for whitespace (ticking one unticks the other), and 3 / 10 / 25 lines or "Whole file"
+(`DiffOptions::MAX_CONTEXT`). `App` gives them to every tab (`Tab::set_diff_options`); a tab whose
+options change reads its open diff again (`DiffState::reload`: the diff on screen stays until
+the answer, and no line is written from it meanwhile). `DiffTarget::request(options)` always
+sends both parameters, for the diffs of the worktree, the index, a commit (also from the file
+history and a stash) and a range; the file **list** of a comparison (`diff.range` without `path`)
+is asked with the defaults, so a file that changed only in whitespace stays in the list. The
+document keeps what the answer says (`DiffDoc::options`, `DiffDoc::partial` = no `"partial":
+false` and whitespace shown): with whitespace ignored the bar shows "Whitespace ignored" (on a
+line of its own when the bar is too narrow) and the options button stays highlighted, the hunk
+and line buttons are drawn disabled with the reason as their hint and in the line under the bar
+(`lines::Partial::WhitespaceIgnored`, `LineButtons::blocked`), rows cannot be selected, and an
+empty diff says that whitespace-only changes are hidden. With another context `lines::plan`
+computes the digest with `file_digest_at(file, context)` (the UI shows only the files that arrive
+at the path, so it does not reuse the engine's `digest` field) and the line commands carry
+`"context"` and `"whitespace": "show"`. Tests: `crates/ui/src/diff_options_tests.rs` (menu,
+disabled buttons, persistence, lines staged from a diff with 10 lines and with the whole file),
+`lines.rs`, `diff.rs`, `settings.rs`.
+
 ### `diff.range` (S53)
 
 Parameters: `{"from", "to", "merge_base"?: bool, "path"?, "whitespace"?, "context"?}` (the last

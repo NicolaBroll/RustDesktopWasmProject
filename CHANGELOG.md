@@ -6,6 +6,17 @@ All notable changes to BinariGit. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Diff options, in the "⋯" menu of the diff bar: "Ignore whitespace changes" and "Ignore all
+  whitespace" hide the lines that changed only in their spaces (a re-indented file is readable
+  again), and the context around each change can be 3, 10 or 25 lines or the whole file. The
+  choice is kept between launches and applies to every diff. While whitespace is ignored the
+  bar says "Whitespace ignored" and hunks and lines cannot be staged, unstaged or discarded:
+  the buttons say to show whitespace first. `diff.worktree`, `diff.index`, `diff.commit` and
+  `diff.range` take `"whitespace"` and `"context"`; `index.stage_lines`, `index.unstage_lines`
+  and `worktree.discard_lines` take the `"context"` of the diff the lines were chosen in.
+
 ## [0.12.0] - 2026-11-19
 
 Errors, keyboard and readability. An error that answers a command is a dialog that takes the

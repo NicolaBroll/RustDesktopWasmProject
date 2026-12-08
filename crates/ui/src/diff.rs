@@ -11,7 +11,7 @@ use crate::format::change_name;
 use crate::lines::LineSelection;
 use crate::{Tab, word_diff};
 use project_domain::{Change, Diff, FileDiff, LineKind, Oid, RepoPath};
-use project_engine::{DiffCommitParams, DiffParams, DiffRangeParams};
+use project_engine::{DiffCommitParams, DiffOptions, DiffParams, DiffRangeParams};
 use project_i18n::tr;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -65,17 +65,20 @@ impl DiffTarget {
         }
     }
 
-    /// The command and parameters that request this diff.
-    pub fn request(&self) -> (&'static str, serde_json::Value) {
+    /// The command and parameters that request this diff, read with `options` (the diff options
+    /// of the settings, S66): always sent, so the answer never depends on the engine's defaults.
+    pub fn request(&self, options: DiffOptions) -> (&'static str, serde_json::Value) {
         let path = Some(self.path.clone());
+        let whitespace = Some(options.whitespace);
+        let context = Some(options.context);
         match self.source {
             DiffSource::Commit(id) => (
                 "diff.commit",
                 crate::params(DiffCommitParams {
                     id: id.to_string(),
                     path,
-                    whitespace: None,
-                    context: None,
+                    whitespace,
+                    context,
                 }),
             ),
             DiffSource::Range {
@@ -89,8 +92,8 @@ impl DiffTarget {
                     to: to.to_string(),
                     merge_base,
                     path,
-                    whitespace: None,
-                    context: None,
+                    whitespace,
+                    context,
                 }),
             ),
             DiffSource::Worktree | DiffSource::Index => {
@@ -100,12 +103,33 @@ impl DiffTarget {
                 };
                 let params = DiffParams {
                     path,
-                    whitespace: None,
-                    context: None,
+                    whitespace,
+                    context,
                 };
                 (id, crate::params(params))
             }
         }
+    }
+}
+
+/// The answer of a `diff.*` command as the view reads it: the files (their `digest`, when there
+/// is one, is not read: the line commands get the one computed from the file shown, see
+/// [`crate::lines::plan`]), the options the engine read the diff with and whether its lines can
+/// be staged, unstaged or discarded.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct DiffAnswer {
+    files: Vec<FileDiff>,
+    options: DiffOptions,
+    /// `false` with whitespace ignored; absent otherwise.
+    #[serde(default)]
+    partial: Option<bool>,
+}
+
+impl DiffAnswer {
+    /// The document of the diff of `path`.
+    pub(crate) fn into_doc(self, path: &RepoPath) -> DiffDoc {
+        let partial = self.partial != Some(false) && self.options.partial();
+        DiffDoc::new(Diff { files: self.files }, path).with_options(self.options, partial)
     }
 }
 
@@ -229,6 +253,7 @@ impl DiffState {
         // The same diff again: document, selection and scroll stay as they are.
         if let (Some(Ok(doc)), Ok(new)) = (&open.answer, &result)
             && doc.diff == new.diff
+            && (doc.options, doc.partial) == (new.options, new.partial)
         {
             return true;
         }
@@ -328,6 +353,13 @@ pub struct DiffDoc {
     /// The file is stored in Git LFS (S63): the rows show "Stored in Git LFS (`<size>`)" in place
     /// of the pointer text, and no hunks or lines (see [`DiffDoc::with_lfs`]).
     pub lfs: bool,
+    /// The options the engine read the diff with (the `options` of the answer): what the header
+    /// marks, and the context the line commands are sent with.
+    pub options: DiffOptions,
+    /// The engine allows staging, unstaging and discarding lines of this diff: `false` for one
+    /// read with whitespace ignored (`"partial": false` in the answer), whose lines do not
+    /// describe the real change.
+    pub partial: bool,
 }
 
 /// A line of the document: `(file, hunk, line)`.
@@ -376,7 +408,22 @@ impl DiffDoc {
         if self.lfs == lfs {
             return self;
         }
-        Self::build(self.diff, path, lfs)
+        let (options, partial) = (self.options, self.partial);
+        Self::build(self.diff, path, lfs).with_options(options, partial)
+    }
+
+    /// The same document, read by the engine with `options`; `partial`: its lines can be
+    /// staged, unstaged and discarded ([`DiffDoc::partial`]).
+    #[must_use]
+    pub fn with_options(mut self, options: DiffOptions, partial: bool) -> Self {
+        self.options = options;
+        self.partial = partial;
+        self
+    }
+
+    /// Whitespace differences are not in this diff: the header says so.
+    pub fn whitespace_ignored(&self) -> bool {
+        !self.options.partial()
     }
 
     fn build(mut diff: Diff, path: &RepoPath, lfs: bool) -> Self {
@@ -429,6 +476,8 @@ impl DiffDoc {
             emphasis: EmphasisCache::default(),
             split,
             lfs,
+            options: DiffOptions::default(),
+            partial: true,
         }
     }
 
@@ -1084,15 +1133,50 @@ mod tests {
     }
 
     #[test]
-    fn each_source_asks_its_command() {
+    fn each_source_asks_its_command_with_the_options() {
+        use project_engine::DiffWhitespace;
         let path = RepoPath::from("src/lib.rs");
         let commit = DiffTarget::commit(oid(3), path.clone());
-        let (command, params) = commit.request();
+        let (command, params) = commit.request(DiffOptions::default());
         assert_eq!(command, "diff.commit");
         assert_eq!(
             params,
-            serde_json::json!({ "id": oid(3).to_string(), "path": "src/lib.rs" })
+            serde_json::json!({
+                "id": oid(3).to_string(),
+                "path": "src/lib.rs",
+                "whitespace": "show",
+                "context": 3,
+            })
         );
+        let range = DiffTarget {
+            source: DiffSource::Range {
+                from: oid(1),
+                to: oid(2),
+                merge_base: true,
+            },
+            path: path.clone(),
+        };
+        let all = DiffOptions {
+            whitespace: DiffWhitespace::IgnoreAll,
+            context: DiffOptions::MAX_CONTEXT,
+        };
+        let (command, params) = range.request(all);
+        assert_eq!(command, "diff.range");
+        assert_eq!(
+            params,
+            serde_json::json!({
+                "from": oid(1).to_string(),
+                "to": oid(2).to_string(),
+                "merge_base": true,
+                "path": "src/lib.rs",
+                "whitespace": "ignore_all",
+                "context": 100_000,
+            })
+        );
+        let change = DiffOptions {
+            whitespace: DiffWhitespace::IgnoreChange,
+            context: 10,
+        };
         for (source, expected) in [
             (DiffSource::Worktree, "diff.worktree"),
             (DiffSource::Index, "diff.index"),
@@ -1101,10 +1185,95 @@ mod tests {
                 source,
                 path: path.clone(),
             };
-            let (command, params) = target.request();
+            let (command, params) = target.request(change);
             assert_eq!(command, expected);
-            assert_eq!(params, serde_json::json!({ "path": "src/lib.rs" }));
+            assert_eq!(
+                params,
+                serde_json::json!({
+                    "path": "src/lib.rs",
+                    "whitespace": "ignore_change",
+                    "context": 10,
+                })
+            );
         }
+    }
+
+    /// The answer of the engine says what the diff was read with: the document keeps it, and a
+    /// diff read with whitespace ignored (`"partial": false`, no digest) is not one whose lines
+    /// can be written, whatever the options say.
+    #[test]
+    fn the_answer_carries_its_options_into_the_document() {
+        use project_engine::DiffWhitespace;
+        let file =
+            serde_json::to_value(file(Change::Modified, "a.rs", "a.rs", vec![hunk()])).unwrap();
+        let mut with_digest = file.clone();
+        with_digest["digest"] = "0123".into();
+        let shown: DiffAnswer = serde_json::from_value(serde_json::json!({
+            "files": [with_digest],
+            "options": { "whitespace": "show", "context": 25 },
+        }))
+        .unwrap();
+        let doc = shown.into_doc(&"a.rs".into());
+        assert_eq!(doc.options, DiffOptions::with_context(25));
+        assert!(doc.partial && !doc.whitespace_ignored());
+        assert_eq!(doc.diff.files.len(), 1);
+
+        let ignored: DiffAnswer = serde_json::from_value(serde_json::json!({
+            "files": [file],
+            "options": { "whitespace": "ignore_all", "context": 3 },
+            "partial": false,
+        }))
+        .unwrap();
+        let doc = ignored.into_doc(&"a.rs".into());
+        assert_eq!(doc.options.whitespace, DiffWhitespace::IgnoreAll);
+        assert!(!doc.partial && doc.whitespace_ignored());
+        // The LFS view of the same document keeps them.
+        let lfs = doc.with_lfs(&"a.rs".into(), true);
+        assert!(lfs.lfs && !lfs.partial && lfs.whitespace_ignored());
+
+        // `partial: false` alone is enough, and so are the options alone.
+        for answer in [
+            serde_json::json!({
+                "files": [file],
+                "options": { "whitespace": "show", "context": 3 },
+                "partial": false,
+            }),
+            serde_json::json!({
+                "files": [file],
+                "options": { "whitespace": "ignore_change", "context": 3 },
+            }),
+        ] {
+            let answer: DiffAnswer = serde_json::from_value(answer).unwrap();
+            assert!(!answer.into_doc(&"a.rs".into()).partial);
+        }
+    }
+
+    /// The same lines read with other options are another document: a reload that changes
+    /// only the options replaces the one on screen (and clears its selection).
+    #[test]
+    fn a_reload_with_other_options_replaces_an_equal_diff() {
+        let mut state = DiffState::default();
+        let seq = state.open(target(1, "a.rs")).unwrap();
+        let one = || diff(vec![file(Change::Modified, "a.rs", "a.rs", vec![hunk()])]);
+        let doc = |options, partial| {
+            Ok(DiffDoc::new(one(), &"a.rs".into()).with_options(options, partial))
+        };
+        assert!(state.receive(seq, doc(DiffOptions::default(), true)));
+        let (_, loaded, selection) = state.loaded_mut().unwrap();
+        let loaded = loaded.clone();
+        selection.click(&loaded, 3, false);
+        assert_eq!(state.selection().unwrap().len(), 1);
+
+        let same = state.reload().unwrap();
+        assert!(state.is_reloading());
+        assert!(state.receive(same, doc(DiffOptions::default(), true)));
+        assert_eq!(state.selection().unwrap().len(), 1, "same diff: kept");
+
+        let wider = state.reload().unwrap();
+        assert!(state.receive(wider, doc(DiffOptions::with_context(10), true)));
+        let (_, loaded, selection) = state.loaded().unwrap();
+        assert_eq!(loaded.options.context, 10);
+        assert!(selection.is_empty(), "other options: selection cleared");
     }
 
     #[test]

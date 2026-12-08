@@ -615,7 +615,10 @@ GitKraken-like layout:
 - **Diff**: in place of the graph, unified (with hunk and line selection) or side by side (hunks
   only; the choice is kept). The removed and added lines that replace each other are compared
   word by word (`word_diff.rs`) and the changed words are highlighted, unless the lines have
-  little in common.
+  little in common. The "⋯" menu of its bar has the diff options (S66: ignore whitespace
+  changes, ignore all whitespace, 3 / 10 / 25 context lines or the whole file), settings of the
+  app that every diff is asked with; with whitespace ignored the bar says so and the hunk and
+  line buttons are disabled ([git/reading.md](git/reading.md) "Diff options", "In the UI").
 - **Status bar**: the job in progress, the last error or notice; on the right the changed files
   and the repo path.
 

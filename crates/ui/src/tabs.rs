@@ -215,6 +215,16 @@ impl App {
         settings.apply(ctx, self.platform.as_ref());
         self.settings = settings;
         self.settings_saved = stored;
+        self.share_diff_options();
+    }
+
+    /// Gives every tab the diff options of the settings (S66): a tab whose options change reads
+    /// its open diff again.
+    fn share_diff_options(&mut self) {
+        let options = self.settings.diff_options();
+        for tab in &mut self.tabs {
+            tab.set_diff_options(options);
+        }
     }
 
     /// Who draws the window frame (default: the platform).
@@ -286,7 +296,7 @@ impl App {
     fn new_tab(&mut self) -> Tab {
         let id = self.next_id;
         self.next_id += 1;
-        Tab::new(
+        let mut tab = Tab::new(
             id,
             Executor::new(
                 Session::new(Arc::clone(&self.opener)),
@@ -294,7 +304,9 @@ impl App {
                 Arc::clone(&self.platform),
                 Arc::clone(&self.wake),
             ),
-        )
+        );
+        tab.set_diff_options(self.settings.diff_options());
+        tab
     }
 
     /// Shows the tab where `path` is open (or opening); otherwise opens it in the empty tab shown
@@ -661,6 +673,7 @@ impl App {
                 if settings != self.settings {
                     settings.apply(ctx, self.platform.as_ref());
                     self.settings = settings;
+                    self.share_diff_options();
                 }
             }
         }

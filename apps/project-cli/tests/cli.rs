@@ -588,6 +588,8 @@ fn commands_lists_the_catalog() {
     assert_eq!(
         ids,
         [
+            "backup.delete",
+            "backup.list",
             "branch.checkout",
             "branch.create",
             "branch.delete",
@@ -677,6 +679,7 @@ fn commands_lists_the_catalog() {
     assert_eq!(
         marked,
         [
+            "backup.delete",
             "branch.checkout",
             "branch.create",
             "branch.delete",

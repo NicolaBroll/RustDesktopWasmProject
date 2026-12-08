@@ -28,6 +28,10 @@ pub struct StashedFile {
 pub struct WorktreeStash {
     pub name: String,
     pub stash: Oid,
+    /// HEAD when it was saved (the first parent of the `git stash create` commit the
+    /// `CliBackend` writes); `None` on a branch without commits. With it the backup can be
+    /// applied like a stash (`stash.apply {"rev"}`).
+    pub base: Option<Oid>,
     pub files: BTreeMap<RepoPath, StashedFile>,
 }
 
@@ -67,6 +71,7 @@ impl MemoryBackend {
         self.worktree_backups.push(WorktreeStash {
             name: name.clone(),
             stash,
+            base: self.head_target(),
             files: saved,
         });
         self.discard_files(&files);

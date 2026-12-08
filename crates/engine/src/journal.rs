@@ -78,6 +78,7 @@ use crate::{IgnoreOutcome, IgnoreRecord, IgnoreRestore, ignore_description};
 use crate::{RemoteChange, apply_remote_change, mask_url};
 use project_domain::Oid;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// How a merge or a pull moved the branch: chooses the description of the journal entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1652,6 +1653,30 @@ impl Journal {
     /// The undone entries; the last is the one `edit.redo` redoes.
     pub fn undone(&self) -> &[JournalEntry] {
         &self.undone
+    }
+
+    /// The backup refs named anywhere in an entry, done or undone (`backup`, `undo_backups`,
+    /// the backups of worktree, stash, clean, lines, ignore, remote... and the arguments of the
+    /// description): `edit.undo`/`edit.redo` may still need them, so `backup.delete` keeps them.
+    /// Read from the JSON of the entries, so a field added later counts without changing this.
+    pub fn backup_refs(&self) -> BTreeSet<String> {
+        fn collect(value: &serde_json::Value, out: &mut BTreeSet<String>) {
+            match value {
+                serde_json::Value::String(s) if s.starts_with(crate::BACKUP_PREFIX) => {
+                    out.insert(s.clone());
+                }
+                serde_json::Value::Array(list) => list.iter().for_each(|v| collect(v, out)),
+                serde_json::Value::Object(map) => map.values().for_each(|v| collect(v, out)),
+                _ => {}
+            }
+        }
+        let mut out = BTreeSet::new();
+        for entry in self.done.iter().chain(&self.undone) {
+            if let Ok(json) = serde_json::to_value(entry) {
+                collect(&json, &mut out);
+            }
+        }
+        out
     }
 
     pub fn can_undo(&self) -> bool {

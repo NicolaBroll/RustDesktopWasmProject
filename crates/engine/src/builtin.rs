@@ -1,5 +1,6 @@
 //! Catalog of the built-in commands.
 
+pub(crate) mod backup;
 pub(crate) mod branch;
 pub(crate) mod clean;
 pub(crate) mod clone;
@@ -51,6 +52,7 @@ impl Registry {
         r.add_refs();
         r.add_remotes();
         r.add_stashes();
+        r.add_backups();
         r.add_submodules();
         r.add_worktrees();
         r.add_merges();
@@ -483,7 +485,7 @@ impl Registry {
         self.add(
             "stash.apply",
             "Apply a stash",
-            r#"{"index"?: number (stash@{n}, 0), "expected"?: full oid (the stash seen), "restore_index"?: bool}"#,
+            r#"{"index"?: number (stash@{n}, 0), "expected"?: full oid (the stash seen), "restore_index"?: bool, "rev"?: full oid of a stash-like backup (instead of index/expected)}"#,
             Write,
             stash::stash_apply,
         );
@@ -500,6 +502,25 @@ impl Registry {
             r#"{"index"?: number (stash@{n}, 0), "expected": full oid (the stash to drop; required with confirm), "confirm": true}"#,
             Write,
             stash::stash_drop,
+        );
+    }
+
+    /// Backups under `refs/project/backup/` (S68).
+    fn add_backups(&mut self) {
+        self.add(
+            "backup.list",
+            "Backups saved by the app",
+            r#"{} -> {"backups": [{"ref", "id", "kind", "created", "subject", "held_elsewhere", "in_journal", "stash_like"}]} (newest first)"#,
+            Read,
+            backup::backup_list,
+        )
+        .needs_session();
+        self.add(
+            "backup.delete",
+            "Delete backups for good",
+            r#"{"refs": [{"ref": string, "id": full oid seen in backup.list}] | "older_than_days": number (>= 1), "confirm": true} -> {"deleted": [{"ref", "id"}], "kept": [{"ref", "id"}], "note", "backups"}"#,
+            Write,
+            backup::backup_delete,
         );
     }
 
@@ -1219,6 +1240,8 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "backup.delete",
+                "backup.list",
                 "branch.checkout",
                 "branch.create",
                 "branch.delete",
@@ -1305,6 +1328,7 @@ mod tests {
         assert_eq!(
             writes,
             [
+                "backup.delete",
                 "branch.checkout",
                 "branch.create",
                 "branch.delete",
@@ -1420,10 +1444,11 @@ mod tests {
             .filter(|c| !c.reader && !c.writes)
             .map(|c| c.id)
             .collect();
-        assert_eq!(session, ["edit.history", "repo.open"]);
+        assert_eq!(session, ["backup.list", "edit.history", "repo.open"]);
         let status = reader.repo().unwrap().status().unwrap();
         let refs = reader.repo().unwrap().refs().unwrap();
         for (id, params) in [
+            ("backup.list", json!({})),
             ("edit.history", json!({})),
             ("repo.open", json!({ "path": MemoryOpener::SAMPLE_PATH })),
             ("index.stage", json!({ "paths": ["b.txt"] })),

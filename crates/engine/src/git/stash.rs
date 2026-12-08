@@ -279,8 +279,12 @@ pub fn stash_blocked(command: &str, stash: &str, files: &[String]) -> EngineErro
 pub struct StashApply {
     /// The command, for messages (`stash.apply`, `stash.pop`, `edit.undo`).
     pub command: &'static str,
-    /// The stash to apply: it must still be in the list.
+    /// The stash to apply: it must still be in the list (unless `backup`).
     pub id: Oid,
+    /// `id` is a backup shaped like a stash (`stash.apply {"rev"}`), not an entry of the list:
+    /// the backend reads its parents and refuses a commit that is not shaped like one
+    /// ([`stash_shaped`](crate::stash_shaped)); the checks before git are the same.
+    pub backup: bool,
     /// Also restores the split between staged and unstaged (`--index`); without it, everything comes back unstaged,
     /// except new files, which git leaves staged.
     pub restore_index: bool,
@@ -370,6 +374,7 @@ pub fn pop_stash(
         command,
         id,
         restore_index,
+        backup: false,
     })?;
     if !applied.conflicts.is_empty() {
         return Ok(StashPopped {

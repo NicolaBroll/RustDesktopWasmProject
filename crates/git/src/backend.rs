@@ -1,6 +1,7 @@
 //! [`CliBackend`] and [`CliOpener`]: reading a repository by running `git`.
 
 mod atomic;
+mod backups;
 mod branch;
 mod clean;
 mod clone;
@@ -1292,6 +1293,10 @@ impl GitRead for CliBackend {
     fn lfs_state(&self) -> Result<project_engine::LfsState, EngineError> {
         self.lfs_status()
     }
+
+    fn backups(&self) -> Result<Vec<project_engine::BackupInfo>, EngineError> {
+        self.list_backups()
+    }
 }
 
 impl GitIndex for CliBackend {
@@ -1525,6 +1530,10 @@ impl GitIndex for CliBackend {
 }
 
 impl GitRefs for CliBackend {
+    fn delete_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError> {
+        self.remove_backups(refs)
+    }
+
     fn restore_refs(&mut self, request: &RefRestore) -> Result<RestoreOutcome, EngineError> {
         self.restore(request)
     }

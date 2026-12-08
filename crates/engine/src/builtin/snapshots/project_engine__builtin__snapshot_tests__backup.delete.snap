@@ -1,0 +1,32 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "backups": [
+    {
+      "created": 0,
+      "held_elsewhere": false,
+      "id": "422a5fa26e4d50bee768d1c9a6910805bc6d81d7",
+      "in_journal": true,
+      "kind": "discard",
+      "ref": "refs/project/backup/discard-1",
+      "stash_like": true,
+      "subject": ""
+    }
+  ],
+  "deleted": [
+    {
+      "id": "bf70f7db83a4825fecf063c6ad40e464f9ad0dec",
+      "ref": "refs/project/backup/index-1"
+    }
+  ],
+  "kept": [],
+  "note": {
+    "args": {
+      "n": 1.0
+    },
+    "key": "engine-backup-deleted-note",
+    "text": "1 backup deleted. The commits stay in the repository until git's own garbage collection, so for a while their ids still work (for example with `branch.create`), but that is not guaranteed"
+  }
+}

@@ -31,7 +31,7 @@ use project_domain::{EntryKind, Oid, RepoPath, Status};
 use project_engine::{
     EngineError, STASH_REF, StashApplied, StashApply, StashDrop, StashDropped, StashEntry,
     StashPush, check_no_operation, check_stash_apply, check_stash_push, find_stash, path_matches,
-    stash_blocked, stash_local_changes,
+    stash_blocked, stash_local_changes, stash_shaped,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -295,14 +295,18 @@ impl CliBackend {
     ) -> Result<StashApplied, EngineError> {
         let command = request.command;
         check_no_operation(command, msg!("engine-busy-stash-apply"), self.operation())?;
-        let list = self.stash_entries()?;
-        let stash = find_stash(&list, &request.id).cloned().ok_or_else(|| {
-            EngineError::NotAllowed(msg!(
-                "engine-stash-gone",
-                command = command,
-                id = request.id
-            ))
-        })?;
+        let stash = if request.backup {
+            self.backup_stash(command, &request.id)?
+        } else {
+            let list = self.stash_entries()?;
+            find_stash(&list, &request.id).cloned().ok_or_else(|| {
+                EngineError::NotAllowed(msg!(
+                    "engine-stash-gone",
+                    command = command,
+                    id = request.id
+                ))
+            })?
+        };
         let status = self.status_for_write()?;
         check_stash_apply(command, &status)?;
         self.check_stash_targets(command, &stash, &status)?;
@@ -329,6 +333,36 @@ impl CliBackend {
             return Ok(StashApplied::default());
         }
         self.stash_apply_failed(command, &stash, &args, &out)
+    }
+
+    /// The backup `id` as a stash entry (`stash.apply {"rev"}`, named by its short id): a
+    /// commit (not a tag or another object) shaped like a stash ([`stash_shaped`]), otherwise
+    /// [`EngineError::NotAllowed`] and nothing changes.
+    fn backup_stash(&self, command: &'static str, id: &Oid) -> Result<StashEntry, EngineError> {
+        let not_stash = || {
+            EngineError::NotAllowed(msg!(
+                "engine-stash-not-stash-like",
+                command = command,
+                id = id
+            ))
+        };
+        // `^{commit}` would peel a tag object: the id itself must be the commit.
+        if self.resolve(&id.to_string())? != Some(*id) {
+            return Err(not_stash());
+        }
+        let (parents, _) = self
+            .commits_of(&BTreeSet::from([*id]))?
+            .remove(id)
+            .ok_or_else(not_stash)?;
+        let sides: BTreeSet<Oid> = parents.iter().skip(1).copied().collect();
+        let sides = self.commits_of(&sides)?;
+        if !stash_shaped(&parents, |p| sides.get(p).cloned()) {
+            return Err(not_stash());
+        }
+        let mut entry =
+            StashEntry::new(0, *id, &parents, 0, String::new()).ok_or_else(not_stash)?;
+        entry.name = id.short();
+        Ok(entry)
     }
 
     /// The files the stash restores must not hold local changes (or exist, for the added and

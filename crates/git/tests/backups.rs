@@ -1,0 +1,877 @@
+//! Integration tests of `backup.list` and `backup.delete` (S68) and of `stash.apply {"rev"}`
+//! with the `CliBackend` on temporary repos: every kind of backup the app writes, produced by
+//! running the real commands, recognised by name; held elsewhere (branch, tag, remote branch)
+//! or only by a stash; delete by name and by age, with `confirm`, in one transaction; names
+//! outside the namespace, a ref moved since the list, a symbolic ref and journal-named
+//! backups refused; a stash-like backup applied by id.
+
+mod common;
+
+use common::Repo;
+use project_domain::Oid;
+use project_engine::{EngineError, GitRefs, Registry, Session};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+fn open(repo: &Repo) -> (Registry, Session) {
+    let r = Registry::builtin();
+    let mut s = Session::new(Arc::new(Repo::opener()));
+    r.run("repo.open", &mut s, json!({ "path": repo.path_str() }))
+        .unwrap();
+    (r, s)
+}
+
+fn run(r: &Registry, s: &mut Session, id: &str, params: Value) -> Value {
+    r.run(id, s, params).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+fn list(r: &Registry, s: &mut Session) -> Vec<Value> {
+    run(r, s, "backup.list", json!({}))["backups"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The backup refs as git sees them.
+fn backup_refs(repo: &Repo) -> String {
+    repo.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/project/backup/",
+    ])
+}
+
+fn of_kind(list: &[Value], kind: &str) -> Value {
+    list.iter()
+        .find(|b| b["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} in {list:#?}"))
+        .clone()
+}
+
+fn key(result: Result<Value, EngineError>) -> String {
+    match result {
+        Err(EngineError::NotAllowed(m)) => m.key().to_owned(),
+        Err(EngineError::InvalidParams { reason, .. }) => reason.key().to_owned(),
+        Err(EngineError::ConfirmRequired { reason, .. }) => reason.key().to_owned(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// `repo` with `origin` (a bare repo) and a second clone `other` that writes to it.
+struct Remote {
+    repo: Repo,
+    origin: Repo,
+    other: Repo,
+}
+
+fn with_remote() -> Remote {
+    let origin = Repo::bare();
+    let repo = Repo::new();
+    repo.add_remote("origin", &origin);
+    repo.commit_file("a.txt", "1\n2\n3\n", "first");
+    repo.push("origin", "HEAD", "main");
+    repo.set_upstream("main", "origin");
+    let other = Repo::new();
+    other.add_remote("origin", &origin);
+    other.git(&["fetch", "--quiet", "origin"]);
+    other.git(&["reset", "--quiet", "--hard", "origin/main"]);
+    Remote {
+        repo,
+        origin,
+        other,
+    }
+}
+
+/// A merge stopped on a conflict on `c.txt` (branch `theirs`), then left to the caller.
+fn merge_conflict(r: &Registry, s: &mut Session, repo: &Repo, branch: &str) {
+    repo.diverge(branch, "c.txt", "ours\n", "theirs\n");
+    let out = run(r, s, "merge.start", json!({ "rev": branch }));
+    assert_eq!(out["in_progress"], true, "{out}");
+}
+
+#[test]
+fn every_kind_the_app_writes_is_listed_by_name() {
+    let Remote {
+        repo,
+        origin: _origin,
+        other,
+    } = with_remote();
+    let (r, mut s) = open(&repo);
+
+    // index: a staged version neither in HEAD nor in the worktree.
+    repo.write("a.txt", "1\n2\n3\nstaged\n");
+    repo.stage(&["a.txt"]);
+    repo.write("a.txt", "1\n2\n3\nworktree\n");
+    run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+    run(&r, &mut s, "commit.create", json!({ "message": "second" }));
+    // undo of an amend: the amended commit is saved; redo after the amend backup is gone
+    // saves the original.
+    run(
+        &r,
+        &mut s,
+        "commit.create",
+        json!({ "message": "second, amended", "amend": true }),
+    );
+    let amend = list(&r, &mut s);
+    let amend = of_kind(&amend, "amend");
+    run(&r, &mut s, "edit.undo", json!({}));
+    repo.git(&["update-ref", "-d", amend["ref"].as_str().unwrap()]);
+    run(&r, &mut s, "edit.redo", json!({}));
+    // amend (again, the first one was removed by hand).
+    run(
+        &r,
+        &mut s,
+        "commit.create",
+        json!({ "message": "second, amended twice", "amend": true }),
+    );
+    // discard, clean, ignore.
+    repo.write("a.txt", "changed\n");
+    run(
+        &r,
+        &mut s,
+        "worktree.discard",
+        json!({ "paths": ["a.txt"], "confirm": true }),
+    );
+    repo.write("u.txt", "untracked\n");
+    run(
+        &r,
+        &mut s,
+        "worktree.clean",
+        json!({ "paths": ["u.txt"], "confirm": true }),
+    );
+    repo.write(".gitignore", "x\n");
+    run(
+        &r,
+        &mut s,
+        "worktree.ignore",
+        json!({ "patterns": ["*.log"] }),
+    );
+    repo.stage(&[".gitignore"]);
+    run(&r, &mut s, "commit.create", json!({ "message": "ignore" }));
+    // stash (drop).
+    repo.write("a.txt", "stashed\n");
+    let pushed = run(&r, &mut s, "stash.push", json!({}));
+    run(
+        &r,
+        &mut s,
+        "stash.drop",
+        json!({ "index": 0, "expected": pushed["stash"]["id"], "confirm": true }),
+    );
+    // reset (hard with local changes).
+    repo.write("a.txt", "lost by a reset\n");
+    let head = repo.rev("HEAD").to_string();
+    run(
+        &r,
+        &mut s,
+        "branch.reset",
+        json!({ "target": "HEAD", "mode": "hard", "confirm": true, "expected": head }),
+    );
+    // tag-delete, delete (a branch with its own commit).
+    run(&r, &mut s, "tag.create", json!({ "name": "v1" }));
+    run(
+        &r,
+        &mut s,
+        "tag.delete",
+        json!({ "name": "v1", "confirm": true }),
+    );
+    repo.branch("side");
+    repo.checkout("side");
+    repo.commit_file("side.txt", "side\n", "side");
+    repo.checkout("main");
+    run(
+        &r,
+        &mut s,
+        "branch.delete",
+        json!({ "name": "side", "confirm": true }),
+    );
+    // detached: a commit on a detached HEAD left behind.
+    run(&r, &mut s, "commit.checkout", json!({ "rev": "HEAD" }));
+    repo.commit_file("d.txt", "detached\n", "detached");
+    run(&r, &mut s, "branch.checkout", json!({ "name": "main" }));
+    // merge, cherry-pick, revert.
+    repo.branch("m1");
+    repo.checkout("m1");
+    repo.commit_file("m.txt", "m\n", "m1");
+    repo.checkout("main");
+    run(
+        &r,
+        &mut s,
+        "merge.start",
+        json!({ "rev": "m1", "no_ff": true }),
+    );
+    repo.checkout("m1");
+    let pick = repo.commit_file("p.txt", "p\n", "to pick");
+    repo.checkout("main");
+    run(
+        &r,
+        &mut s,
+        "commit.cherry_pick",
+        json!({ "rev": pick.to_string() }),
+    );
+    run(&r, &mut s, "commit.revert", json!({ "rev": "HEAD" }));
+    // merge-abort, conflict (resolution of a file), cherry-pick-abort, revert-abort.
+    merge_conflict(&r, &mut s, &repo, "t1");
+    let shown = run(&r, &mut s, "conflict.show", json!({ "path": "c.txt" }));
+    run(
+        &r,
+        &mut s,
+        "conflict.resolve",
+        json!({ "path": "c.txt", "digest": shown["digest"], "content": "both\n" }),
+    );
+    run(&r, &mut s, "merge.abort", json!({ "confirm": true }));
+    let theirs = repo.rev("t1").to_string();
+    let out = run(&r, &mut s, "commit.cherry_pick", json!({ "rev": theirs }));
+    assert_eq!(out["in_progress"], true, "{out}");
+    run(&r, &mut s, "cherry_pick.abort", json!({ "confirm": true }));
+    // Revert of the commit that wrote `ours`, after another change of the same line.
+    let ours = repo.rev("HEAD");
+    repo.commit_file("c.txt", "ours again\n", "change c");
+    let out = run(
+        &r,
+        &mut s,
+        "commit.revert",
+        json!({ "rev": ours.to_string() }),
+    );
+    assert_eq!(out["in_progress"], true, "{out}");
+    run(&r, &mut s, "revert.abort", json!({ "confirm": true }));
+    // rebase (reword of HEAD), rebase-abort (a step that conflicts).
+    let head = repo.rev("HEAD").to_string();
+    run(
+        &r,
+        &mut s,
+        "rebase.start",
+        json!({ "base": "HEAD~1", "steps": [{ "action": "reword", "commit": head, "message": "reworded" }] }),
+    );
+    let top = repo.rev("HEAD").to_string();
+    let below = repo.rev("HEAD~1").to_string();
+    let out = run(
+        &r,
+        &mut s,
+        "rebase.start",
+        json!({ "base": "HEAD~2", "steps": [
+            { "action": "pick", "commit": top },
+            { "action": "pick", "commit": below },
+        ] }),
+    );
+    assert_eq!(out["in_progress"], true, "{out}");
+    run(&r, &mut s, "rebase.abort", json!({ "confirm": true }));
+    // push (force), pull, push-delete, prune, remote.
+    run(&r, &mut s, "remote.push", json!({}));
+    other.git(&["fetch", "--quiet", "origin"]);
+    other.git(&["reset", "--quiet", "--hard", "origin/main"]);
+    other.commit_file("o.txt", "other\n", "from other");
+    other.git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+    run(&r, &mut s, "remote.pull", json!({}));
+    repo.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
+    repo.commit_file("f.txt", "force\n", "diverged");
+    let seen = repo.rev("origin/main").to_string();
+    run(
+        &r,
+        &mut s,
+        "remote.push",
+        json!({ "force": true, "confirm": true, "expected": seen }),
+    );
+    other.git(&["checkout", "--quiet", "-b", "gone"]);
+    other.commit_file("g.txt", "gone\n", "gone");
+    other.git(&["push", "--quiet", "origin", "gone"]);
+    other.git(&["checkout", "--quiet", "-b", "pruned"]);
+    other.commit_file("q.txt", "pruned\n", "pruned");
+    other.git(&["push", "--quiet", "origin", "pruned"]);
+    run(&r, &mut s, "remote.fetch", json!({}));
+    let gone = repo.rev("origin/gone").to_string();
+    run(
+        &r,
+        &mut s,
+        "remote.delete_branch",
+        json!({ "remote": "origin", "branch": "gone", "confirm": true, "expected": gone }),
+    );
+    other.git(&["push", "--quiet", "origin", "--delete", "pruned"]);
+    run(&r, &mut s, "remote.fetch", json!({ "prune": true }));
+    other.git(&["checkout", "--quiet", "-b", "forked"]);
+    other.commit_file("k.txt", "fork\n", "fork only");
+    other.git(&["push", "--quiet", "origin", "forked"]);
+    let origin_path = repo.git(&["remote", "get-url", "origin"]);
+    run(
+        &r,
+        &mut s,
+        "remote.add",
+        json!({ "name": "fork", "url": origin_path, "fetch": true }),
+    );
+    run(
+        &r,
+        &mut s,
+        "remote.remove",
+        json!({ "name": "fork", "confirm": true }),
+    );
+    // worktree: a detached worktree with a commit of its own, removed.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wt");
+    let path = path.to_str().unwrap();
+    run(
+        &r,
+        &mut s,
+        "worktree.add",
+        json!({ "path": path, "start": "HEAD" }),
+    );
+    let out = std::process::Command::new("git")
+        .args([
+            "-C",
+            path,
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "in worktree",
+        ])
+        .envs(common::GIT_ENV.iter().copied())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    run(
+        &r,
+        &mut s,
+        "worktree.remove",
+        json!({ "path": path, "confirm": true }),
+    );
+
+    let listed = list(&r, &mut s);
+    let kinds: BTreeSet<&str> = listed.iter().map(|b| b["kind"].as_str().unwrap()).collect();
+    let expected: BTreeSet<&str> = [
+        "amend",
+        "undo",
+        "redo",
+        "index",
+        "discard",
+        "clean",
+        "ignore",
+        "reset",
+        "stash",
+        "pull",
+        "push",
+        "push-delete",
+        "prune",
+        "merge",
+        "merge-abort",
+        "cherry-pick",
+        "cherry-pick-abort",
+        "revert",
+        "revert-abort",
+        "rebase",
+        "rebase-abort",
+        "conflict",
+        "detached",
+        "delete",
+        "tag-delete",
+        "remote",
+        "worktree",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(kinds, expected, "{listed:#?}");
+    // Every ref of git is there, once, newest first, with the time of the name.
+    assert_eq!(listed.len(), backup_refs(&repo).lines().count());
+    let created: Vec<i64> = listed
+        .iter()
+        .map(|b| b["created"].as_i64().unwrap())
+        .collect();
+    assert!(created.windows(2).all(|w| w[0] >= w[1]), "{created:?}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    for b in &listed {
+        let name = b["ref"].as_str().unwrap();
+        assert_eq!(repo.rev(name).to_string(), b["id"], "{name}");
+        assert!((now - b["created"].as_i64().unwrap()).abs() < 3600, "{b}");
+    }
+    // The stash-like ones: the stash, the discard and the reset (no raw bytes here).
+    for kind in ["stash", "discard", "reset"] {
+        assert_eq!(of_kind(&listed, kind)["stash_like"], true, "{kind}");
+    }
+    for kind in ["amend", "index", "merge", "worktree", "clean"] {
+        assert_eq!(of_kind(&listed, kind)["stash_like"], false, "{kind}");
+    }
+    // The undo/redo journal still names the amend, discard...: in_journal.
+    assert_eq!(of_kind(&listed, "discard")["in_journal"], true);
+    assert_eq!(of_kind(&listed, "index")["in_journal"], false);
+    // The tag object of a deleted annotated tag would be listed too; here a lightweight one:
+    // a commit already on main.
+    assert_eq!(of_kind(&listed, "tag-delete")["held_elsewhere"], true);
+    assert_eq!(of_kind(&listed, "detached")["held_elsewhere"], false);
+}
+
+#[test]
+fn held_elsewhere_counts_branches_tags_and_remote_branches_not_a_stash() {
+    let repo = Repo::new();
+    repo.commit_file("a.txt", "1\n", "first");
+    let (r, mut s) = open(&repo);
+    let c2 = repo.commit_file("a.txt", "2\n", "second");
+    // A stash based on c2, then c2 amended: c2 is held only by the stash (and the backup).
+    repo.write("a.txt", "3\n");
+    run(&r, &mut s, "stash.push", json!({}));
+    run(
+        &r,
+        &mut s,
+        "commit.create",
+        json!({ "message": "second, amended", "amend": true }),
+    );
+    let amend = of_kind(&list(&r, &mut s), "amend");
+    assert_eq!(amend["id"], c2.to_string());
+    assert_eq!(amend["held_elsewhere"], false, "a stash does not count");
+    assert_eq!(amend["subject"], "second");
+    assert_eq!(amend["in_journal"], true);
+
+    for (make, remove) in [
+        (
+            vec!["update-ref", "refs/remotes/origin/x"],
+            vec!["update-ref", "-d", "refs/remotes/origin/x"],
+        ),
+        (vec!["tag", "keep"], vec!["tag", "-d", "keep"]),
+        (vec!["branch", "keep"], vec!["branch", "-D", "keep"]),
+    ] {
+        let c2 = c2.to_string();
+        repo.git(&[&make[..], &[c2.as_str()]].concat());
+        let amend = of_kind(&list(&r, &mut s), "amend");
+        assert_eq!(amend["held_elsewhere"], true, "{make:?}");
+        repo.git(&remove);
+    }
+    // Another backup does not count either.
+    repo.git(&["update-ref", "refs/project/backup/mine", &c2.to_string()]);
+    let listed = list(&r, &mut s);
+    assert!(
+        listed
+            .iter()
+            .filter(|b| b["id"] == c2.to_string())
+            .all(|b| b["held_elsewhere"] == false),
+        "{listed:#?}"
+    );
+    assert_eq!(
+        listed
+            .iter()
+            .find(|b| b["ref"] == "refs/project/backup/mine")
+            .unwrap()["kind"],
+        "other"
+    );
+}
+
+/// A repo with an index backup (not in the journal) and an amend backup (in it).
+fn two_backups() -> (Repo, Registry, Session) {
+    let repo = Repo::new();
+    repo.commit_file("a.txt", "1\n", "first");
+    let (r, mut s) = open(&repo);
+    repo.write("a.txt", "staged\n");
+    repo.stage(&["a.txt"]);
+    repo.write("a.txt", "worktree\n");
+    run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+    run(
+        &r,
+        &mut s,
+        "commit.create",
+        json!({ "message": "first, amended", "amend": true }),
+    );
+    (repo, r, s)
+}
+
+#[test]
+fn delete_by_name_needs_confirm_and_keeps_the_objects() {
+    let (repo, r, mut s) = two_backups();
+    let index = of_kind(&list(&r, &mut s), "index");
+    let refs = json!([{ "ref": index["ref"], "id": index["id"] }]);
+    let before = backup_refs(&repo);
+    let err = r.run("backup.delete", &mut s, json!({ "refs": refs }));
+    assert_eq!(key(err), "engine-backup-delete-confirm");
+    assert_eq!(backup_refs(&repo), before, "nothing deleted");
+
+    let out = run(
+        &r,
+        &mut s,
+        "backup.delete",
+        json!({ "refs": refs, "confirm": true }),
+    );
+    assert_eq!(out["deleted"], refs);
+    assert_eq!(out["backups"].as_array().unwrap().len(), 1);
+    assert!(!backup_refs(&repo).contains(index["ref"].as_str().unwrap()));
+    // The object is still there (until gc): it can be recovered.
+    let id = index["id"].as_str().unwrap();
+    repo.git(&["cat-file", "-e", id]);
+    run(
+        &r,
+        &mut s,
+        "branch.create",
+        json!({ "name": "saved", "start": id }),
+    );
+    assert_eq!(repo.rev("saved").to_string(), id);
+}
+
+#[test]
+fn journal_backups_are_refused_by_name() {
+    let (repo, r, mut s) = two_backups();
+    let amend = of_kind(&list(&r, &mut s), "amend");
+    assert_eq!(amend["in_journal"], true);
+    let before = backup_refs(&repo);
+    let err = r.run(
+        "backup.delete",
+        &mut s,
+        json!({ "refs": [{ "ref": amend["ref"], "id": amend["id"] }], "confirm": true }),
+    );
+    assert_eq!(key(err), "engine-backup-in-journal");
+    assert_eq!(backup_refs(&repo), before);
+    // The undo it serves still works.
+    run(&r, &mut s, "edit.undo", json!({}));
+}
+
+#[test]
+fn delete_by_age() {
+    let (repo, r, mut s) = two_backups();
+    // The commit before the amend, made with the clock of the tests (2023).
+    let first = of_kind(&list(&r, &mut s), "amend")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A name with an old time, and one without a time (the commit date).
+    repo.git(&[
+        "update-ref",
+        "refs/project/backup/amend-1600000000-000000000",
+        &first,
+    ]);
+    repo.git(&["update-ref", "refs/project/backup/mine", &first]);
+    let listed = list(&r, &mut s);
+    let old = listed
+        .iter()
+        .find(|b| b["ref"] == "refs/project/backup/amend-1600000000-000000000")
+        .unwrap();
+    assert_eq!(old["created"], 1_600_000_000);
+    assert_eq!(old["kind"], "amend");
+    let mine = listed
+        .iter()
+        .find(|b| b["ref"] == "refs/project/backup/mine")
+        .unwrap();
+    assert_eq!(mine["kind"], "other");
+    assert!(mine["created"].as_i64().unwrap() < 1_800_000_000);
+
+    let err = r.run("backup.delete", &mut s, json!({ "older_than_days": 30 }));
+    assert_eq!(key(err), "engine-backup-delete-confirm");
+    let out = run(
+        &r,
+        &mut s,
+        "backup.delete",
+        json!({ "older_than_days": 30, "confirm": true }),
+    );
+    let deleted: BTreeSet<&str> = out["deleted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        deleted,
+        BTreeSet::from([
+            "refs/project/backup/amend-1600000000-000000000",
+            "refs/project/backup/mine"
+        ])
+    );
+    // The fresh ones (index, and the amend the journal names) stay.
+    assert_eq!(backup_refs(&repo).lines().count(), 2);
+    for kind in ["index", "amend"] {
+        of_kind(&list(&r, &mut s), kind);
+    }
+}
+
+#[test]
+fn only_backup_refs_can_be_deleted() {
+    let (repo, r, mut s) = two_backups();
+    let main = repo.rev("main").to_string();
+    let before = repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
+    for name in [
+        "refs/heads/main",
+        "refs/project/backup/../heads/main",
+        "refs/project/backup/x/../../../heads/main",
+        "main",
+        "refs/project/backup/",
+        "refs/project/backupx",
+    ] {
+        let err = r.run(
+            "backup.delete",
+            &mut s,
+            json!({ "refs": [{ "ref": name, "id": main }], "confirm": true }),
+        );
+        assert_eq!(key(err), "engine-backup-not-a-backup", "{name}");
+    }
+    // The backend refuses them too, before git.
+    let err = repo
+        .open()
+        .delete_backups(&[("refs/heads/main".to_owned(), main.parse().unwrap())])
+        .unwrap_err();
+    assert!(matches!(err, EngineError::NotAllowed(_)), "{err}");
+    assert_eq!(
+        repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+        before
+    );
+}
+
+#[test]
+fn a_ref_moved_since_the_list_is_refused_and_nothing_is_deleted() {
+    let (repo, r, mut s) = two_backups();
+    let listed = list(&r, &mut s);
+    let index = of_kind(&listed, "index");
+    // A backup not in the journal, then moved by another process.
+    let first = repo.rev("HEAD").to_string();
+    repo.git(&["update-ref", "refs/project/backup/mine", &first]);
+    let mine = list(&r, &mut s)
+        .into_iter()
+        .find(|b| b["ref"] == "refs/project/backup/mine")
+        .unwrap();
+    let index_id = index["id"].as_str().unwrap();
+    repo.git(&["update-ref", "refs/project/backup/mine", index_id]);
+    let before = backup_refs(&repo);
+    let err = r.run(
+        "backup.delete",
+        &mut s,
+        json!({ "refs": [
+            { "ref": index["ref"], "id": index["id"] },
+            { "ref": mine["ref"], "id": mine["id"] },
+        ], "confirm": true }),
+    );
+    assert_eq!(key(err), "engine-backup-moved");
+    assert_eq!(backup_refs(&repo), before);
+
+    // Moved between the command's own check and the transaction: the backend gets the old id,
+    // git's check under lock refuses, and the other ref is not deleted either.
+    let index_ref = index["ref"].as_str().unwrap().to_owned();
+    let err = repo
+        .open()
+        .delete_backups(&[
+            (index_ref, index_id.parse().unwrap()),
+            (
+                "refs/project/backup/mine".to_owned(),
+                first.parse().unwrap(),
+            ),
+        ])
+        .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::NotAllowed(m) if m.key() == "engine-backup-moved"),
+        "{err}"
+    );
+    assert_eq!(backup_refs(&repo), before);
+    // Gone: refused as well.
+    repo.git(&["update-ref", "-d", "refs/project/backup/mine"]);
+    let err = repo
+        .open()
+        .delete_backups(&[(
+            "refs/project/backup/mine".to_owned(),
+            first.parse().unwrap(),
+        )])
+        .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::NotAllowed(m) if m.key() == "engine-backup-gone"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_symbolic_ref_is_not_listed_and_its_target_never_deleted() {
+    let (repo, r, mut s) = two_backups();
+    repo.git(&[
+        "symbolic-ref",
+        "refs/project/backup/link",
+        "refs/heads/main",
+    ]);
+    let main = repo.rev("main");
+    assert!(
+        list(&r, &mut s)
+            .iter()
+            .all(|b| b["ref"] != "refs/project/backup/link")
+    );
+    let err = r.run(
+        "backup.delete",
+        &mut s,
+        json!({ "refs": [{ "ref": "refs/project/backup/link", "id": main.to_string() }], "confirm": true }),
+    );
+    assert_eq!(key(err), "engine-backup-gone");
+    // Even straight to the backend: `no-deref`, main stays.
+    let _ = repo
+        .open()
+        .delete_backups(&[("refs/project/backup/link".to_owned(), main)]);
+    assert_eq!(repo.rev("refs/heads/main"), main);
+}
+
+#[test]
+fn a_reference_transaction_hook_that_refuses_deletes_nothing() {
+    let (repo, r, mut s) = two_backups();
+    let hooks = repo.path().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n[ \"$1\" = prepared ] && { echo refused by hook >&2; exit 1; }\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let index = of_kind(&list(&r, &mut s), "index");
+    let before = backup_refs(&repo);
+    let err = r
+        .run(
+            "backup.delete",
+            &mut s,
+            json!({ "refs": [{ "ref": index["ref"], "id": index["id"] }], "confirm": true }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("refused by hook"), "{err}");
+    assert_eq!(backup_refs(&repo), before);
+}
+
+#[test]
+fn stash_like_backups_are_applied_by_id() {
+    let repo = Repo::new();
+    repo.commit_file("a.txt", "1\n", "first");
+    let (r, mut s) = open(&repo);
+    // A dropped stash with an untracked file: three parents.
+    repo.write("a.txt", "stashed\n");
+    repo.write("new.txt", "untracked\n");
+    let pushed = run(
+        &r,
+        &mut s,
+        "stash.push",
+        json!({ "include_untracked": true }),
+    );
+    run(
+        &r,
+        &mut s,
+        "stash.drop",
+        json!({ "index": 0, "expected": pushed["stash"]["id"], "confirm": true }),
+    );
+    // A discarded change.
+    repo.write("a.txt", "discarded\n");
+    run(
+        &r,
+        &mut s,
+        "worktree.discard",
+        json!({ "paths": ["a.txt"], "confirm": true }),
+    );
+    let listed = list(&r, &mut s);
+    let stash = of_kind(&listed, "stash");
+    let discard = of_kind(&listed, "discard");
+    assert_eq!(stash["stash_like"], true);
+    assert_eq!(discard["stash_like"], true);
+
+    let out = run(&r, &mut s, "stash.apply", json!({ "rev": discard["id"] }));
+    assert_eq!(out["conflicts"], json!([]));
+    assert_eq!(out["stash"]["id"], discard["id"]);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "discarded\n"
+    );
+    // Again over the change it brought back: refused, nothing written.
+    let err = r.run("stash.apply", &mut s, json!({ "rev": discard["id"] }));
+    assert_eq!(key(err), "engine-stash-blocked");
+    repo.git(&["checkout", "--", "a.txt"]);
+
+    let out = run(
+        &r,
+        &mut s,
+        "stash.apply",
+        json!({ "rev": stash["id"], "restore_index": true }),
+    );
+    assert_eq!(out["stash"]["untracked"], true);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("new.txt")).unwrap(),
+        "untracked\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "stashed\n"
+    );
+}
+
+#[test]
+fn commits_not_shaped_like_a_stash_are_refused() {
+    let (repo, r, mut s) = two_backups();
+    let listed = list(&r, &mut s);
+    // A merge of a one-commit branch: the parents of a stash, not its subjects.
+    repo.branch("x");
+    repo.checkout("x");
+    repo.commit_file("x.txt", "x\n", "x");
+    repo.checkout("main");
+    repo.git(&["merge", "--quiet", "--no-ff", "--no-edit", "x"]);
+    let merge = repo.rev("HEAD");
+    repo.git(&["reset", "--quiet", "--soft", "HEAD~1"]);
+    let tag = repo.annotated_tag("t", "HEAD", "a tag");
+    let not_stashes: Vec<String> = [
+        of_kind(&listed, "index")["id"].as_str().unwrap().to_owned(),
+        of_kind(&listed, "amend")["id"].as_str().unwrap().to_owned(),
+        merge.to_string(),
+        tag.to_string(),
+        Oid::from_bytes([7; Oid::LEN]).to_string(),
+    ]
+    .into();
+    let before = repo.git(&["status", "--porcelain"]);
+    for id in &not_stashes {
+        let err = r.run("stash.apply", &mut s, json!({ "rev": id }));
+        assert_eq!(key(err), "engine-stash-not-stash-like", "{id}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+    // `rev` is for `stash.apply` only, and alone.
+    let id = &not_stashes[0];
+    for params in [
+        json!({ "rev": id, "index": 1 }),
+        json!({ "rev": id, "expected": id }),
+    ] {
+        assert_eq!(
+            key(r.run("stash.apply", &mut s, params)),
+            "engine-stash-rev-alone"
+        );
+    }
+    assert_eq!(
+        key(r.run("stash.pop", &mut s, json!({ "rev": id }))),
+        "engine-stash-rev-alone"
+    );
+}
+
+#[test]
+fn odd_names_and_a_detached_head_or_a_merge_in_progress() {
+    let (repo, r, mut s) = two_backups();
+    let first = of_kind(&list(&r, &mut s), "amend")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A name starting with `-` (git accepts it under refs/): never read as an option.
+    repo.git(&["update-ref", "refs/project/backup/-x", &first]);
+    repo.detach(repo.rev("HEAD"));
+    let dash = list(&r, &mut s)
+        .into_iter()
+        .find(|b| b["ref"] == "refs/project/backup/-x")
+        .unwrap();
+    assert_eq!(dash["kind"], "other");
+    let out = run(
+        &r,
+        &mut s,
+        "backup.delete",
+        json!({ "refs": [{ "ref": "refs/project/backup/-x", "id": first }], "confirm": true }),
+    );
+    assert_eq!(out["deleted"][0]["ref"], "refs/project/backup/-x");
+    assert!(!backup_refs(&repo).contains("/-x"));
+
+    // A stash-like backup is not applied during a merge, like a stash.
+    repo.checkout("main");
+    repo.write("a.txt", "discarded\n");
+    run(
+        &r,
+        &mut s,
+        "worktree.discard",
+        json!({ "paths": ["a.txt"], "confirm": true }),
+    );
+    let discard = of_kind(&list(&r, &mut s), "discard");
+    repo.diverge("t", "c.txt", "ours\n", "theirs\n");
+    repo.conflict("t");
+    let before = repo.git(&["status", "--porcelain"]);
+    let err = r
+        .run("stash.apply", &mut s, json!({ "rev": discard["id"] }))
+        .unwrap_err();
+    assert!(matches!(err, EngineError::NotAllowed(_)), "{err}");
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+}

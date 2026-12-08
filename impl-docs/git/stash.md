@@ -41,7 +41,14 @@ worktree reset), nothing to set aside among the chosen files (even if git does n
 
 ### `stash.apply` / `stash.pop`
 
-Parameters: `{"index"?, "expected"?, "restore_index"?}`.
+Parameters: `{"index"?, "expected"?, "restore_index"?, "rev"?}`.
+
+`rev` (S68, only `stash.apply`, alone: not with `index` other than 0 or `expected`, never with
+`stash.pop`, otherwise `InvalidParams`): the full id of a backup shaped like a stash
+(`backup.list` with `stash_like`) instead of a stash of the list; the backend checks the shape
+(two or three parents, git's `index on`/`untracked files on` subjects) and refuses anything else
+with `NotAllowed`; then everything below applies the same. The result's `stash` describes the
+backup commit (`index` 0, `name` the short id). Details in [backup.md](backup.md).
 
 They write (`writes`), do **not** go into the journal (§7). The stash is `stash@{index}` (0 if missing; not
 found → `NotAllowed` saying how many there are); `expected`: the **full** id of the stash seen

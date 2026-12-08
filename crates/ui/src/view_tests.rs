@@ -742,6 +742,7 @@ fn conflicts_left_by_a_stash_are_a_notice() {
                 command: "stash.apply",
                 id: stash.id,
                 restore_index: false,
+                backup: false,
             })
             .unwrap();
         assert!(!applied.conflicts.is_empty());

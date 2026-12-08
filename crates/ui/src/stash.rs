@@ -478,6 +478,7 @@ impl StashBox {
             index: stash.index,
             expected: Some(stash.id.to_string()),
             restore_index: self.restore_index,
+            rev: None,
         });
         let label = match op {
             Op::Pop => tr!("stash-pop-label", name = &stash.name),

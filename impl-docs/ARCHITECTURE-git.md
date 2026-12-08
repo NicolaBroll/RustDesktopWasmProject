@@ -309,6 +309,7 @@ its function (or to a new file in `impl-docs/git/`, listed here).
 | `remote.fetch`, `remote.pull`, `remote.push` | [git/sync.md](git/sync.md) |
 | `remote.list`, `remote.add`, `remote.remove` | [git/remotes.md](git/remotes.md) |
 | `stash.list`, `stash.push`, `stash.apply` / `stash.pop`, `stash.drop` | [git/stash.md](git/stash.md) |
+| `backup.list`, `backup.delete` (and recovering a backup: `stash.apply {"rev"}`) | [git/backup.md](git/backup.md) |
 | `merge.start`, `merge.continue`, `merge.abort`, `repo.operation` | [git/merge.md](git/merge.md) |
 | `commit.cherry_pick`, `commit.revert`, `cherry_pick.continue` / `abort`, `revert.continue` / `abort` | [git/cherry-pick.md](git/cherry-pick.md) |
 | `rebase.plan`, `rebase.start`, `rebase.continue`, `rebase.abort` | [git/rebase.md](git/rebase.md) |
@@ -562,9 +563,11 @@ Choices:
   gc sees. The protections given by `refs/stash`, remote branches and index backups
   (`refs/project/backup/index-*`, which have HEAD as parent) are **volatile**: a stash
   is dropped, a remote updates with a fetch, an index backup can be deleted. Today no extra backup is
-  created for them; a future cleanup of `refs/project/backup/*` must not
-  treat these refs as independent (before removing a backup it must be checked that the commit
-  is not held only by volatile refs or by other backups being removed).
+  created for them. The cleanup of `refs/project/backup/*` (`backup.delete`, S68,
+  [git/backup.md](git/backup.md)) therefore does not treat these refs as independent: its
+  `held_elsewhere` counts only branches, tags and remote-tracking branches (never a stash,
+  HEAD or another backup), and the confirmation says how many of the backups being removed hold
+  commits that nothing else keeps; backups named by the journal are never removed.
   The `MemoryBackend` makes the same checks, records backups in `commit_backups`
   (`refs/project/backup/undo-<n>`) and recomputes the status entries relative to the new HEAD with the
   same index and worktree (staged renames become deletion and addition again).
@@ -574,7 +577,8 @@ Undo and backup of individual commands are in the function's file: discarding ch
 ([git/discard.md](git/discard.md)), index backup of stage and unstage ([git/stage.md](git/stage.md)),
 `amend` backup ([git/commit.md](git/commit.md)), branches ([git/branch.md](git/branch.md)), stash
 ([git/stash.md](git/stash.md)), pull and fetch ([git/sync.md](git/sync.md)), remotes ([git/remotes.md](git/remotes.md)), merge
-and the `merge.abort` backup ([git/merge.md](git/merge.md)).
+and the `merge.abort` backup ([git/merge.md](git/merge.md)); listing, recovering and deleting the
+backups ([git/backup.md](git/backup.md)).
 
 Undo does not cover remote operations: a push cannot be undone from here (the pull can, for its local part: see [git/sync.md](git/sync.md); `remote.add` and `remote.remove` change only the configuration and local remote branches: see [git/remotes.md](git/remotes.md)).
 

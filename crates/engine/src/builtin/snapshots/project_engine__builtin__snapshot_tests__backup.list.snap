@@ -1,0 +1,28 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "backups": [
+    {
+      "created": 0,
+      "held_elsewhere": false,
+      "id": "422a5fa26e4d50bee768d1c9a6910805bc6d81d7",
+      "in_journal": true,
+      "kind": "discard",
+      "ref": "refs/project/backup/discard-1",
+      "stash_like": true,
+      "subject": ""
+    },
+    {
+      "created": 0,
+      "held_elsewhere": false,
+      "id": "bf70f7db83a4825fecf063c6ad40e464f9ad0dec",
+      "in_journal": false,
+      "kind": "index",
+      "ref": "refs/project/backup/index-1",
+      "stash_like": false,
+      "subject": ""
+    }
+  ]
+}

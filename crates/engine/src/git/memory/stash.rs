@@ -285,11 +285,21 @@ impl MemoryBackend {
         &mut self,
         request: &StashApply,
     ) -> Result<StashApplied, EngineError> {
-        let position = self.stash_position(request.command, &request.id)?;
-        let stash = self.stashes[position].clone();
+        let (stash, name) = if request.backup {
+            (
+                self.backup_stash(request.command, &request.id)?,
+                request.id.short(),
+            )
+        } else {
+            let position = self.stash_position(request.command, &request.id)?;
+            (
+                self.stashes[position].clone(),
+                format!("stash@{{{position}}}"),
+            )
+        };
         let status = self.status()?;
         check_stash_apply(request.command, &status)?;
-        self.check_stash_targets(request.command, position, &stash, &status)?;
+        self.check_stash_targets(request.command, &name, &stash, &status)?;
         let head_tree = self.head_tree();
         let base_tree = self.tree_at(stash.parents[0]);
         let mut conflicts = Vec::new();
@@ -335,11 +345,44 @@ impl MemoryBackend {
         })
     }
 
+    /// The stash-like backup `id` (`stash.apply {"rev"}`): a dropped stash kept by its backup,
+    /// or the worktree backup of a discard or hard reset saved with a HEAD. Anything else is
+    /// not shaped like a stash here.
+    fn backup_stash(&self, command: &'static str, id: &Oid) -> Result<MemoryStash, EngineError> {
+        if let Some(stash) = self.dropped_stashes.get(id) {
+            return Ok(stash.clone());
+        }
+        let backup = self
+            .worktree_backups
+            .iter()
+            .find(|b| b.stash == *id)
+            .and_then(|b| Some((b, b.base?)));
+        match backup {
+            Some((backup, base)) => Ok(MemoryStash {
+                id: *id,
+                parents: vec![base],
+                message: String::new(),
+                time: 0,
+                saved: backup.files.values().map(|f| f.entry.clone()).collect(),
+                files: backup
+                    .files
+                    .iter()
+                    .map(|(p, f)| (p.clone(), f.content.clone()))
+                    .collect(),
+            }),
+            None => Err(EngineError::NotAllowed(msg!(
+                "engine-stash-not-stash-like",
+                command = command,
+                id = id
+            ))),
+        }
+    }
+
     /// The stash's files must not hold local changes, and its untracked ones must not exist.
     fn check_stash_targets(
         &self,
         command: &'static str,
-        position: usize,
+        name: &str,
         stash: &MemoryStash,
         status: &Status,
     ) -> Result<(), EngineError> {
@@ -360,11 +403,7 @@ impl MemoryBackend {
             }
         }
         if !blocked.is_empty() {
-            return Err(stash_blocked(
-                command,
-                &format!("stash@{{{position}}}"),
-                &blocked,
-            ));
+            return Err(stash_blocked(command, name, &blocked));
         }
         Ok(())
     }

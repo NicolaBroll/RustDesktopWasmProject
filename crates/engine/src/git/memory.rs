@@ -1,5 +1,6 @@
 //! In-memory fake repository: for command and UI tests.
 
+mod backups;
 mod branch;
 mod clean;
 mod clone;
@@ -169,6 +170,9 @@ pub struct MemoryBackend {
     exclude: Option<Vec<u8>>,
     /// How many backups `worktree.ignore` saved (`refs/project/backup/ignore-<n>`).
     ignore_backups: u64,
+    /// The backups removed by `backup.delete`: left in their collections (so a new backup
+    /// never gets the same name), hidden from the list and from rev resolution.
+    deleted_backups: BTreeSet<String>,
     /// The submodules ([`MemoryBackend::set_submodules`]).
     submodules: Vec<super::SubmoduleInfo>,
     /// Backups saved by `submodule.update` inside the submodules: ref, path, HEAD saved.
@@ -229,6 +233,7 @@ impl MemoryBackend {
             tag_objects: BTreeMap::new(),
             exclude: None,
             ignore_backups: 0,
+            deleted_backups: BTreeSet::new(),
             submodules: Vec::new(),
             lfs_files: Default::default(),
             lfs_installed: true,
@@ -380,7 +385,11 @@ impl MemoryBackend {
         }
         // Commit backups are refs too (`refs/project/backup/...`).
         // A backup of a tag object (`tag.delete`, `remote.delete_tag`) leads to its commit, like `^{commit}`.
-        if let Some((_, id)) = self.commit_backups.iter().find(|(name, _)| name == rev) {
+        if let Some((_, id)) = self
+            .commit_backups
+            .iter()
+            .find(|(name, _)| name == rev && !self.deleted_backups.contains(name))
+        {
             return Ok(self.tag_objects.get(id).copied().unwrap_or(*id));
         }
         let hex = rev.to_ascii_lowercase();
@@ -935,6 +944,19 @@ impl GitRead for MemoryBackend {
             installed: self.lfs_installed,
         })
     }
+
+    fn backups(&self) -> Result<Vec<super::BackupInfo>, EngineError> {
+        Ok(self.list_backups())
+    }
+
+    /// Only the repo's own operation: the linked worktrees of the model have no operation
+    /// state of their own.
+    fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
+        let state = self.operation_info();
+        let rebase = state.rebase.map(|r| r.backup);
+        let squash = state.squash.map(|r| r.backup);
+        Ok(rebase.into_iter().chain(squash).collect())
+    }
 }
 
 impl GitIndex for MemoryBackend {
@@ -1020,6 +1042,10 @@ impl GitIndex for MemoryBackend {
 }
 
 impl GitRefs for MemoryBackend {
+    fn delete_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError> {
+        self.remove_backups(refs)
+    }
+
     fn reset(&mut self, request: &super::ResetRequest) -> Result<super::ResetOutcome, EngineError> {
         self.reset_head(request)
     }

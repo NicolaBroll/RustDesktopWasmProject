@@ -17,6 +17,7 @@ mod session;
 #[cfg(test)]
 mod test_util;
 
+pub use builtin::backup::{BackupDeleteParams, BackupDeleteResult, BackupListResult};
 pub use builtin::branch::{
     BranchCheckoutParams, BranchCheckoutResult, BranchCreateParams, BranchCreateResult,
     BranchDeleteParams, BranchDeleteResult, BranchRenameParams, BranchRenameResult,
@@ -71,23 +72,25 @@ pub use builtin::{
 pub use commands::{Access, CommandSpec, Registry};
 pub use credentials::{CredentialKind, CredentialPrompter, CredentialRequest};
 pub use git::{
-    BACKUP_PREFIX, BranchDeleted, CleanBackup, CleanOutcome, CleanRestore, CleanedFile,
-    CommitOutcome, CommitRequest, ConfigEntry, DiffOptions, DiffSpec, DiffWhitespace, DiscardLines,
-    DiscardLinesOutcome, DiscardOutcome, DiscardedFile, FetchOutcome, FetchRequest, GitBackend,
-    GitIndex, GitMaintenance, GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules,
-    GitWorktrees, HEADS_PREFIX, HeadState, LinePatch, LineSelection, LinesBackup, LinesRestore,
-    LogQuery, RefMove, RefRestore, RepoOpener, RestoreOutcome, SearchField, SearchQuery,
-    StagedVersion, WorktreeBackup, WorktreeRestore, amend_impact, apply_patch, backup_message,
-    branch_ref, branch_short, check_amend_published, check_branch_name, check_commit_state,
-    check_new_branch_name, check_no_operation, check_remote_name, check_same_clean_plan,
-    check_same_plan, clean_description, clean_plan, default_remote, discard_description,
-    discard_line_patch, discard_lines_confirm, discard_lines_description, discard_lines_target,
-    discard_plan, file_digest, file_digest_at, line_patch, path_matches, reread_discard_line_patch,
-    reread_line_patch, unknown_remote, valid_ref_name, versions_at_risk, versions_at_risk_hidden,
+    BACKUP_PREFIX, BackupInfo, BackupKind, BackupRef, BranchDeleted, CleanBackup, CleanOutcome,
+    CleanRestore, CleanedFile, CommitOutcome, CommitRequest, ConfigEntry, DiffOptions, DiffSpec,
+    DiffWhitespace, DiscardLines, DiscardLinesOutcome, DiscardOutcome, DiscardedFile, FetchOutcome,
+    FetchRequest, GitBackend, GitIndex, GitMaintenance, GitOperations, GitRead, GitRefs,
+    GitRemotes, GitStash, GitSubmodules, GitWorktrees, HEADS_PREFIX, HeadState, LinePatch,
+    LineSelection, LinesBackup, LinesRestore, LogQuery, RefMove, RefRestore, RepoOpener,
+    RestoreOutcome, SearchField, SearchQuery, StagedVersion, WorktreeBackup, WorktreeRestore,
+    amend_impact, apply_patch, backup_message, branch_ref, branch_short, check_amend_published,
+    check_branch_name, check_commit_state, check_new_branch_name, check_no_operation,
+    check_remote_name, check_same_clean_plan, check_same_plan, clean_description, clean_plan,
+    default_remote, discard_description, discard_line_patch, discard_lines_confirm,
+    discard_lines_description, discard_lines_target, discard_plan, file_digest, file_digest_at,
+    line_patch, path_matches, reread_discard_line_patch, reread_line_patch, unknown_remote,
+    valid_ref_name, versions_at_risk, versions_at_risk_hidden,
 };
 pub use git::{
     BlameQuery, FileBlame, FileLogQuery, blame_binary, blame_is_binary, blame_missing_at,
-    blame_missing_worktree, blame_no_commits,
+    blame_missing_worktree, blame_no_commits, is_backup_ref, parse_backup_name, sort_backups,
+    stash_shaped,
 };
 /// The in-memory repo for tests (UI, MCP): not in the app binaries.
 #[cfg(any(test, feature = "test-support"))]
@@ -239,9 +242,11 @@ pub enum EngineError {
     ConfirmRequired {
         command: &'static str,
         reason: Message,
-        /// The full id (40 digits) to repeat in `"expected"` to confirm: for the force of
+        /// The value to repeat in `"expected"` to confirm: the full id (40 digits) for the force of
         /// `remote.push` (the local remote-tracking branch read now) and for `stash.drop` (the stash to
-        /// delete), which is also in the text of `reason`; `None` for the other commands.
+        /// delete), which is also in the text of `reason`; for `backup.delete` with
+        /// `older_than_days` the backups it would delete, as a JSON list of `{"ref", "id"}`;
+        /// `None` for the other commands. The error's text (MCP, CLI) repeats it.
         expected: Option<String>,
     },
     /// The commit **succeeded**, but afterwards something does not add up: HEAD moved by a
@@ -402,12 +407,33 @@ impl EngineError {
             }
             E::NothingToCommit => msg!("engine-nothing-to-commit"),
             E::ConfirmRequired {
-                command, reason, ..
+                command,
+                reason,
+                expected: None,
             } => msg!(
                 "engine-confirm-required",
                 command = *command,
                 reason = reason
             ),
+            // The text MCP and the CLI show: the value to pass back, as JSON (an id is a
+            // string, the backups of `backup.delete` a list).
+            E::ConfirmRequired {
+                command,
+                reason,
+                expected: Some(expected),
+            } => {
+                let json = if expected.starts_with('[') {
+                    expected.clone()
+                } else {
+                    format!("\"{expected}\"")
+                };
+                msg!(
+                    "engine-confirm-required-expected",
+                    command = *command,
+                    reason = reason,
+                    expected = json
+                )
+            }
             E::PostCommit {
                 commit,
                 backup,

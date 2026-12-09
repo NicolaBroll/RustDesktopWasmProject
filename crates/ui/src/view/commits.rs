@@ -697,7 +697,7 @@ pub(super) struct RowStyle {
 }
 
 /// Seconds since the epoch now (0 if the clock is before it).
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()

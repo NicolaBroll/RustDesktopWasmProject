@@ -5,6 +5,7 @@
 //! `MemoryBackend` (here, for tests: feature `test-support`) and `CliBackend` (in `project-git`).
 
 mod backup;
+mod backups;
 mod branch;
 mod clean;
 mod clone;
@@ -48,6 +49,9 @@ mod memory_tests;
 pub use backup::{
     BACKUP_PREFIX, StagedVersion, backup_message, path_matches, versions_at_risk,
     versions_at_risk_hidden,
+};
+pub use backups::{
+    BackupInfo, BackupKind, BackupRef, is_backup_ref, parse_backup_name, sort_backups, stash_shaped,
 };
 pub use branch::{
     BranchDeleted, ConfigEntry, HEADS_PREFIX, TrackingBranch, UpstreamChange, branch_ref,
@@ -298,6 +302,20 @@ pub trait GitRead {
 
     /// Whether the repo uses LFS and git-lfs is installed (`repo.lfs_status`). A read.
     fn lfs_state(&self) -> Result<LfsState, EngineError>;
+
+    /// The backup refs under [`BACKUP_PREFIX`] (`backup.list`), newest first
+    /// ([`sort_backups`]), with `in_journal` false (the command fills it in). Symbolic refs are
+    /// left out (the app never writes one, and `backup.delete` could not remove it safely).
+    /// A read: no lock.
+    fn backups(&self) -> Result<Vec<BackupInfo>, EngineError>;
+
+    /// The backup refs named by the operation in progress in **any** worktree of the repository
+    /// (`backup.list`'s `in_operation`): the `backup` of the [`RebaseRecord`] and of the
+    /// [`SquashRecord`] of every git dir (the common one and `<common>/worktrees/*`), because
+    /// `refs/project/backup/` is shared by all worktrees. A record present but unreadable or
+    /// not valid is an error (the caller then deletes nothing), never "no operation". A stale
+    /// record still counts: it only keeps a backup. A read: no lock.
+    fn operation_backups(&self) -> Result<std::collections::BTreeSet<String>, EngineError>;
 }
 
 /// Index and worktree: stage, unstage, commit, discard and their restores. Part of
@@ -640,6 +658,15 @@ pub trait GitRefs {
     /// error after the ref move names the backups. With `request.strict` (undo/redo) nothing may
     /// need an index or worktree backup ([`strict_conflicts`]).
     fn reset(&mut self, request: &ResetRequest) -> Result<ResetOutcome, EngineError>;
+
+    /// Deletes the backup refs `refs` (`backup.delete`), each **only if it still points to its
+    /// expected id**, all together or none: the `CliBackend` with one `git update-ref -z
+    /// --stdin` transaction (`start`, `option no-deref` + `delete <ref> <old>` per ref,
+    /// `commit`). Every name must satisfy [`is_backup_ref`] (otherwise
+    /// [`EngineError::NotAllowed`] and nothing changes). A ref that moved or disappeared makes
+    /// the whole transaction fail: [`EngineError::NotAllowed`] naming it, nothing deleted.
+    /// The objects stay until git's own gc.
+    fn delete_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError>;
 }
 
 /// Remotes: fetch, pull, push, remote branches and tags, remote configuration. Part of

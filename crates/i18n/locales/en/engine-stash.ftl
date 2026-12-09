@@ -46,3 +46,5 @@ engine-stash-kept-conflicts = stash `{ $name }` stays in the list because there 
 engine-stash-list-unexpected = after `{ $command }` the stash list is not the expected one (did another process change it?): reload it; the dropped stash is in `{ $backup }`
 engine-stash-list-unexpected-no-backup = after `{ $command }` the stash list is not the expected one (did another process change it?): reload it; the dropped stash is among the backups
 engine-stash-list-unreadable-after = after `{ $command }` the stashes cannot be read ({ $error })
+engine-stash-rev-alone = `rev` works only with `stash.apply` (not `{ $command }` when it is `stash.pop`), and without `index` or `expected`: it names a backup, not a stash of the list
+engine-stash-not-stash-like = `{ $command }`: { $id } is not shaped like a stash (parents HEAD and the index commit, optionally the untracked files): it cannot be applied as one, nothing changed. Look at it with `diff.commit` or create a branch on it

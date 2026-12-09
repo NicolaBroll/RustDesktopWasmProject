@@ -195,6 +195,19 @@ fn menus(ui: &mut Ui, bar: &TitleBar<'_>, actions: &mut Vec<Action>) {
             launch_buttons(ui, bar.repo.is_some(), actions);
         }
         ui.separator();
+        // The backups of the repo shown (S68): in place of the graph.
+        if ui
+            .add_enabled(
+                bar.repo.is_some(),
+                egui::Button::new(tr!("title-bar-backups")),
+            )
+            .on_hover_text(tr!("title-bar-backups-hint"))
+            .on_disabled_hover_text(tr!("title-bar-launch-no-repo"))
+            .clicked()
+        {
+            actions.push(Action::Backup(crate::backup::Action::Open));
+            ui.close();
+        }
         let shortcut = keys::shortcut_text(ui.ctx(), &settings::SHORTCUT);
         if ui
             .add(egui::Button::new(tr!("title-bar-settings")).shortcut_text(shortcut))

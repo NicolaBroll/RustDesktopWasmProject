@@ -24,6 +24,15 @@ All notable changes to BinariGit. The format follows
   in diffs" turns it off. In the dark theme the changed words of a line are a little less
   bright, so their text reads better.
 
+- Backups: File → "Backups…" lists the copies the app saved before an operation that could
+  lose work (amend, discard, undo, a deleted branch, a pull, a rebase...), newest first, with
+  what saved them, when, and whether a branch already holds the commit. The selected one shows
+  its commit and files; "Create a branch here…" recovers it, "Apply to the working tree…" puts
+  back discarded changes or a dropped stash, and "Delete…" / "Delete those older than 30 days…"
+  clean up after a confirmation that says what is lost for good (backups that Undo or Redo may
+  still need are kept). New commands `backup.list` and `backup.delete`; `stash.apply` takes
+  `"rev"`, the id of a stash-shaped backup.
+
 ## [0.12.0] - 2026-11-19
 
 Errors, keyboard and readability. An error that answers a command is a dialog that takes the

@@ -690,6 +690,48 @@ fn pull_rebase_abort() {
 }
 
 #[test]
+fn backups() {
+    let (r, mut s) = sample();
+    snap(&r, &mut s, "backup.list", "empty", json!({}));
+    run(&r, &mut s, "index.stage", json!({ "paths": ["README.md"] }));
+    run(
+        &r,
+        &mut s,
+        "worktree.discard",
+        json!({ "paths": ["src/lib.rs"], "confirm": true }),
+    );
+    let list = snap(&r, &mut s, "backup.list", "", json!({}));
+    let index = list["backups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["kind"] == "index")
+        .unwrap()
+        .clone();
+    snap(
+        &r,
+        &mut s,
+        "backup.delete",
+        "",
+        json!({ "refs": [{ "ref": index["ref"], "id": index["id"] }], "confirm": true }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "backup.delete",
+        "older",
+        json!({ "older_than_days": 1, "confirm": true }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "stash.apply",
+        "rev",
+        json!({ "rev": list["backups"][0]["id"] }),
+    );
+}
+
+#[test]
 fn stashes() {
     let (r, mut s) = sample();
     snap(&r, &mut s, "stash.list", "empty", json!({}));

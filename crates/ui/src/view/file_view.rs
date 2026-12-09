@@ -434,7 +434,7 @@ fn history(
             let lines = LinesUi {
                 selection: None,
                 can_write,
-                back: false,
+                back: diff_view::Back::None,
                 prefs,
             };
             diff_view::diff_panel(ui, pane, lines, actions);

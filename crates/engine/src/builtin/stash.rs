@@ -106,6 +106,11 @@ pub struct StashApplyParams {
     /// Also restore the staged changes of the stash (`--index`).
     #[serde(default)]
     pub restore_index: bool,
+    /// Only `stash.apply`: instead of a stash of the list, the full id of a backup shaped like a
+    /// stash (`backup.list` with `stash_like`: the worktree backups of `worktree.discard` and
+    /// `branch.reset`, dropped stashes). Not with `index` (other than 0) or `expected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<String>,
 }
 
 /// Parameters of `stash.drop`.
@@ -223,9 +228,20 @@ fn apply(
         index,
         expected,
         restore_index,
+        rev,
     }: StashApplyParams,
 ) -> Out {
     let expected = full_id(id, expected)?;
+    if let Some(rev) = rev {
+        if pop || index != 0 || expected.is_some() {
+            return Err(EngineError::InvalidParams {
+                id,
+                reason: msg!("engine-stash-rev-alone", command = id),
+            });
+        }
+        let rev = full_id(id, Some(rev))?.expect("given");
+        return apply_backup(id, s, rev, restore_index);
+    }
     let repo = s.repo_mut()?;
     let entry = pick(repo, index, expected)?;
     check_stash_apply(id, &repo.status()?)?;
@@ -237,6 +253,7 @@ fn apply(
             command: id,
             id: entry.id,
             restore_index,
+            backup: false,
         })?;
         (applied, None, None)
     };
@@ -262,6 +279,55 @@ fn apply(
         dropped: was_dropped,
         backup,
         warnings,
+        stashes,
+        stashes_error,
+        status,
+        status_error,
+    }))
+}
+
+/// `stash.apply {"rev"}`: the backup `rev`, shaped like a stash, applied with the same checks
+/// as a stash of the list (the backend refuses a commit of another shape). `stash` in the
+/// result describes the backup commit: `index` 0, `name` the short id.
+fn apply_backup(id: &'static str, s: &mut Session, rev: Oid, restore_index: bool) -> Out {
+    let repo = s.repo_mut()?;
+    check_stash_apply(id, &repo.status()?)?;
+    let applied = repo.stash_apply(&crate::StashApply {
+        command: id,
+        id: rev,
+        restore_index,
+        backup: true,
+    })?;
+    let details = repo.show_commit(&rev.to_string()).ok();
+    let mut entry = details
+        .and_then(|d| {
+            StashEntry::new(
+                0,
+                rev,
+                &d.commit.parents,
+                d.commit.committer.time,
+                d.commit.summary,
+            )
+        })
+        .unwrap_or(StashEntry {
+            index: 0,
+            name: String::new(),
+            id: rev,
+            base: rev,
+            message: String::new(),
+            branch: None,
+            time: 0,
+            untracked: false,
+        });
+    entry.name = rev.short();
+    let (stashes, stashes_error) = reread(repo.stashes());
+    let (status, status_error) = reread(repo.status());
+    Ok(to_json(StashApplyResult {
+        stash: entry,
+        conflicts: applied.conflicts,
+        dropped: false,
+        backup: None,
+        warnings: applied.warnings,
         stashes,
         stashes_error,
         status,

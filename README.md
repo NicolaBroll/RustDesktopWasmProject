@@ -361,6 +361,28 @@ deletes a stash (without `confirm` the error says what would be lost and gives t
 `expected`; `confirm` without `expected` is an error), with the backup in `refs/project/backup/stash-...`: it goes into the journal and the undo
 puts it back at the top of the list. Result: `{"stash", "backup", "warnings", "stashes"}`.
 
+`backup.list {}` lists the backups the app saved in `refs/project/backup/*`, newest first:
+`{"backups": [{"ref", "id", "kind" (from the name: `amend`, `undo`, `redo`, `index`, `discard`,
+`clean`, `ignore`, `reset`, `stash`, `pull`, `push`, `push-delete`, `prune`, `merge`,
+`merge-abort`, `cherry-pick`, `revert`, `rebase`, ..., otherwise `other`), "created" (Unix
+seconds), "subject", "held_elsewhere" (the commit is also on a branch, tag or remote branch; a
+stash or another backup does not count), "in_journal" (`edit.undo`/`edit.redo` may still need
+it), "in_operation" (a rebase or squash merge stopped on a conflict names it), "stash_like"}]}`. A backup is recovered with `branch.create {"name", "start": "<id>"}`, or,
+for the stash-like ones (discard, reset, stash), with `stash.apply {"rev": "<id>"}` (the same
+checks as a stash; `rev` only for `stash.apply`, without `index` or `expected`).
+`backup.delete {"refs": [{"ref", "id"}] | "older_than_days": n, "expected"?, "confirm": true}` deletes backups
+for good: only refs under `refs/project/backup/`, each with the id seen in `backup.list` (a ref
+changed since then is refused), all in one `git update-ref` transaction (all or nothing).
+`confirm` is always required (without it the error says how many would go and how many hold
+commits nothing else keeps); backups named by the journal or by the operation in progress are
+refused, or kept and listed in `kept` with `older_than_days`. With `older_than_days` the error
+without `confirm` lists the backups it would delete as JSON: the confirmed call passes that
+list back in `"expected"`, and nothing is deleted if the old backups are no longer exactly
+those. Only this session's journal is checked: the undo of another window or program may still
+need a backup. Result: `{"deleted": [{"ref", "id"}], "kept", "note",
+"backups"}`; the commits stay until git's own gc, so for a while the ids still work. It does
+not go into the journal.
+
 `merge.start {"rev", "no_ff"?, "ff_only"?, "squash"?, "message"?}` merges `rev` (local or remote branch,
 tag, id) into the active branch: fast-forward if possible (`no_ff`: always a merge commit;
 `ff_only`: fast-forward only), otherwise a merge commit with `message` or git's message

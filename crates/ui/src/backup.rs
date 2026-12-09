@@ -9,9 +9,13 @@
 //!
 //! - **Deleting** is in two steps as every destructive command: first without `confirm` (the
 //!   engine always answers with `ConfirmRequired` and says how many backups go, which hold
-//!   commits found nowhere else and how many are kept for the journal), then, only after the
-//!   click in the red dialog, `"confirm": true`. A refusal (a backup moved or gone since it was
-//!   listed, one the journal names) is shown in the dialog and the list is read again.
+//!   commits found nowhere else and how many are kept for the journal or the operation in
+//!   progress), then, only after the click in the red dialog, `"confirm": true`. By age the
+//!   engine chooses the backups: its `ConfirmRequired` gives them (`expected`, a JSON list of
+//!   `{"ref", "id"}`) and the confirmed call sends that list back, so only the backups the
+//!   dialog listed are deleted (a different set now: refused). A refusal (a backup moved or gone
+//!   since it was listed, one the journal or the operation in progress names, a set changed) is
+//!   shown in the dialog and the list is read again.
 //! - **The list** is read when the view opens, with "Refresh", after every write while the view
 //!   is open (undo, a branch created, an apply...: `in_journal` and `held_elsewhere` change) and
 //!   taken from the result of `backup.delete`.
@@ -63,8 +67,9 @@ pub(crate) enum Action {
 pub enum Target {
     /// These backups, each with the id seen in the list.
     Refs(Vec<BackupRef>),
-    /// The backups older than [`OLD_DAYS`] days (the engine lists them).
-    Old,
+    /// The backups older than [`OLD_DAYS`] days: the engine chooses them; once it has answered
+    /// the check, the ones it listed (sent back as `expected` with `confirm`).
+    Old(Option<Vec<BackupRef>>),
 }
 
 /// Where a deletion stands.
@@ -218,7 +223,8 @@ impl BackupBox {
     }
 
     /// The backups older than [`OLD_DAYS`] days at `now` (Unix seconds): how many the
-    /// engine would delete and how many it would keep for the journal.
+    /// engine would delete and how many it would keep for the journal or the operation in
+    /// progress.
     pub fn old(&self, now: i64) -> (usize, usize) {
         let cutoff = now.saturating_sub(i64::try_from(OLD_DAYS * 86_400).unwrap_or(i64::MAX));
         let old = self
@@ -228,7 +234,7 @@ impl BackupBox {
             .iter()
             .filter(|b| b.created < cutoff);
         old.fold((0, 0), |(gone, kept), b| {
-            if b.in_journal {
+            if b.in_journal || b.in_operation {
                 (gone, kept + 1)
             } else {
                 (gone + 1, kept)
@@ -241,6 +247,10 @@ impl BackupBox {
         let selection = self.selection();
         if selection.is_empty() {
             return Some(tr!("backup-delete-none"));
+        }
+        let running = selection.iter().filter(|b| b.in_operation).count();
+        if running > 0 {
+            return Some(tr!("backup-delete-in-operation", n = running));
         }
         let named = selection.iter().filter(|b| b.in_journal).count();
         (named > 0).then(|| tr!("backup-delete-in-journal", n = named))
@@ -325,9 +335,10 @@ impl BackupBox {
         if self.dialog.is_some() {
             return None;
         }
-        let params = delete_params(&Target::Old, false);
+        let target = Target::Old(None);
+        let params = delete_params(&target, false);
         self.dialog = Some(Dialog::Delete {
-            target: Target::Old,
+            target,
             phase: Phase::Checking,
         });
         Some(params)
@@ -352,12 +363,14 @@ impl BackupBox {
         }
     }
 
-    /// The answer of `backup.delete`, in the phase it was sent in.
+    /// The answer of `backup.delete`, in the phase it was sent in; `expected`: the
+    /// `expected` of a `ConfirmRequired` (by age, the backups the engine chose).
     pub fn receive_delete(
         &mut self,
         result: Result<Value, String>,
         kind: Option<ErrorKind>,
         detail: Option<String>,
+        expected: Option<String>,
     ) -> Deleted {
         let Some(Dialog::Delete { target, phase }) = self.dialog.take() else {
             return Deleted::Refused;
@@ -366,6 +379,23 @@ impl BackupBox {
         let error = match result {
             Err(e) if kind == Some(ErrorKind::ConfirmRequired) && checking => {
                 let reason = detail.filter(|d| !d.trim().is_empty()).unwrap_or(e);
+                // By age: the confirmation is valid only for the backups the engine listed.
+                let target = match target {
+                    Target::Old(_) => {
+                        match expected.and_then(|e| serde_json::from_str::<Vec<BackupRef>>(&e).ok())
+                        {
+                            Some(list) => Target::Old(Some(list)),
+                            None => {
+                                self.dialog = Some(Dialog::Delete {
+                                    target: Target::Old(None),
+                                    phase: Phase::Refused(tr!("backup-delete-no-list")),
+                                });
+                                return Deleted::Refused;
+                            }
+                        }
+                    }
+                    refs => refs,
+                };
                 self.dialog = Some(Dialog::Delete {
                     target,
                     phase: Phase::Confirm(reason),
@@ -394,13 +424,15 @@ impl BackupBox {
 
 /// The parameters of `backup.delete`.
 fn delete_params(target: &Target, confirm: bool) -> Value {
-    let (refs, older_than_days) = match target {
-        Target::Refs(refs) => (Some(refs.clone()), None),
-        Target::Old => (None, Some(OLD_DAYS)),
+    let (refs, older_than_days, expected) = match target {
+        Target::Refs(refs) => (Some(refs.clone()), None, None),
+        // The check (without `confirm`) never sends a list: the engine chooses it.
+        Target::Old(list) => (None, Some(OLD_DAYS), list.clone().filter(|_| confirm)),
     };
     crate::params(BackupDeleteParams {
         refs,
         older_than_days,
+        expected,
         confirm,
     })
 }
@@ -459,6 +491,9 @@ pub fn tooltip(info: &BackupInfo) -> String {
     });
     if info.in_journal {
         lines.push(tr!("backup-in-journal-hint"));
+    }
+    if info.in_operation {
+        lines.push(tr!("backup-in-operation-hint"));
     }
     if info.stash_like {
         lines.push(tr!("backup-stash-like-hint"));
@@ -601,10 +636,12 @@ impl Tab {
             return;
         };
         repo.write_label = None;
-        match repo
-            .backups
-            .receive_delete(done.result, done.error_kind, done.error_detail)
-        {
+        match repo.backups.receive_delete(
+            done.result,
+            done.error_kind,
+            done.error_detail,
+            done.confirm_expected,
+        ) {
             Deleted::Shown => {
                 self.error.clear();
                 self.notice.clear();

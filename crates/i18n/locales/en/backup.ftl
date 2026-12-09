@@ -75,8 +75,8 @@ backup-stash-like-hint = Shaped like a stash: it can be applied to the working t
 backup-apply-name = Backup { $id }
 backup-deleted-none = No backup is older than { $days } days
 backup-deleted-kept = { $n ->
-    [one] ; 1 kept because Undo or Redo may need it
-   *[other] ; { $n } kept because Undo or Redo may need them
+    [one] ; 1 kept because Undo, Redo or the operation in progress may need it
+   *[other] ; { $n } kept because Undo, Redo or the operation in progress may need them
 }
 backup-delete-check-label = Checking before deleting backups
 backup-delete-label = Deleting backups
@@ -98,7 +98,7 @@ backup-count = { $n ->
 }
 backup-delete-old = Delete those older than { $days } days… ({ $n })
 backup-delete-old-hint = Deletes every backup saved more than { $days } days ago, after a confirmation that says what is lost
-backup-delete-old-hint-kept = Deletes every backup saved more than { $days } days ago, after a confirmation that says what is lost; { $kept } kept because Undo or Redo may need them
+backup-delete-old-hint-kept = Deletes every backup saved more than { $days } days ago, after a confirmation that says what is lost; { $kept } kept because Undo, Redo or the operation in progress may need them
 backup-delete-old-none = No backup is older than { $days } days
 backup-refresh = Refresh
 backup-refresh-hint = Read the backups again
@@ -137,3 +137,11 @@ backup-delete-confirm = Delete
 backup-delete-refused-title = Nothing deleted
 backup-delete-refused-note = The list is read again.
 backup-dialog-close = Close
+backup-in-operation = The operation in progress (a rebase or a squash merge stopped on a conflict) still needs it: it cannot be deleted for now.
+backup-in-operation-hint = The rebase or squash merge in progress names this backup: its “Continue” records it for “Undo”, and if the result is not as expected it is the way back. It can be deleted once the operation is finished or aborted
+backup-badge-operation = in progress
+backup-delete-in-operation = { $n ->
+    [one] 1 of the selected backups belongs to the operation in progress (rebase or squash merge): it cannot be deleted until that is finished or aborted
+   *[other] { $n } of the selected backups belong to the operation in progress (rebase or squash merge): they cannot be deleted until that is finished or aborted
+}
+backup-delete-no-list = The check did not say which backups it would delete: nothing deleted. Try again

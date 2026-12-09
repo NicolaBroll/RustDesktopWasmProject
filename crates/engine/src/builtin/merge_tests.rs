@@ -750,3 +750,47 @@ fn squash_refuses_local_changes() {
     assert!(err.to_string().contains("`b.txt`"), "{err}");
     assert_eq!(main_at(&r, &mut s), oid(2).to_string());
 }
+
+#[test]
+fn the_backup_of_a_stopped_squash_is_in_operation_and_never_deleted() {
+    let (r, mut s) = opened_with(repo());
+    let out = run(
+        &r,
+        &mut s,
+        "merge.start",
+        json!({ "rev": "other", "squash": true }),
+    );
+    assert_eq!(out["in_progress"], true);
+    let backup = out["backup"].as_str().unwrap().to_owned();
+    let find = |r: &Registry, s: &mut Session| {
+        run(r, s, "backup.list", json!({}))["backups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["ref"] == backup.as_str())
+            .unwrap()
+            .clone()
+    };
+    let entry = find(&r, &mut s);
+    assert_eq!(entry["in_operation"], true, "{entry}");
+    let err = r
+        .run(
+            "backup.delete",
+            &mut s,
+            json!({ "refs": [{ "ref": backup, "id": entry["id"] }], "confirm": true }),
+        )
+        .unwrap_err();
+    match &err {
+        EngineError::NotAllowed(m) => assert_eq!(m.key(), "engine-backup-in-operation"),
+        other => panic!("{other:?}"),
+    }
+    let out = run(&r, &mut s, "backup.delete", json!({ "older_than_days": 1 }));
+    assert_eq!(out["deleted"], json!([]));
+    assert_eq!(out["kept"][0]["ref"], backup.as_str());
+    // Concluded: the journal names it now.
+    run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+    run(&r, &mut s, "merge.continue", json!({}));
+    let entry = find(&r, &mut s);
+    assert_eq!(entry["in_operation"], false, "{entry}");
+    assert_eq!(entry["in_journal"], true, "{entry}");
+}

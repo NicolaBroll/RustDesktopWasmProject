@@ -38,9 +38,14 @@ pub struct BackupDeleteParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refs: Option<Vec<BackupRef>>,
     /// Delete every backup created more than this many days ago (at least 1); those named by
-    /// the journal are kept (`kept`).
+    /// the journal or by the operation in progress are kept (`kept`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_than_days: Option<u64>,
+    /// Only with `older_than_days`, required with `"confirm": true`: the backups the
+    /// confirmation listed (`{"ref", "id"}`, as the `ConfirmRequired` error gives them). If the
+    /// backups old enough now are not exactly these, nothing is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<Vec<BackupRef>>,
     /// Always required: without it, [`EngineError::ConfirmRequired`] says what would be lost.
     #[serde(default)]
     pub confirm: bool,
@@ -63,19 +68,40 @@ pub struct BackupDeleteResult {
     pub backups_error: Option<String>,
 }
 
-/// The backups with `in_journal` filled in from the journal.
+/// The backups the operation in progress names: the records of a rebase (also of a pull with
+/// rebase) and of a squash merge the app started. Cherry-pick, revert and an ordinary merge
+/// keep no record: their backup is the branch itself, which has not moved while they stop.
+fn operation_refs(repo: &dyn crate::GitBackend) -> Result<BTreeSet<String>, EngineError> {
+    let state = repo.operation_state()?;
+    let rebase = state.rebase.map(|r| r.backup);
+    let squash = state.squash.map(|r| r.backup);
+    Ok(rebase.into_iter().chain(squash).collect())
+}
+
+/// The backups with `in_journal` and `in_operation` filled in.
 fn listed(repo: &dyn crate::GitBackend, journal: &Journal) -> Result<Vec<BackupInfo>, EngineError> {
     let named = journal.backup_refs();
+    let running = operation_refs(repo)?;
     let mut list = repo.backups()?;
     for backup in &mut list {
         backup.in_journal = named.contains(&backup.name);
+        backup.in_operation = running.contains(&backup.name);
     }
     Ok(list)
 }
 
+/// The names of `refs` as `` `a`, `b` ``.
+fn quoted(refs: &[&str]) -> String {
+    refs.iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The backup refs under `refs/project/backup/`, newest first: `{"backups": [{"ref", "id",
-/// "kind", "created", "subject", "held_elsewhere", "in_journal", "stash_like"}]}` (see
-/// [`BackupInfo`]). Reads the journal (`in_journal`): not a reader command.
+/// "kind", "created", "subject", "held_elsewhere", "in_journal", "in_operation",
+/// "stash_like"}]}` (see [`BackupInfo`]). Reads the journal (`in_journal`): not a reader
+/// command.
 pub(super) fn backup_list(s: &mut Session, ListParams {}: ListParams) -> Out {
     let (repo, journal) = s.repo_and_journal()?;
     let list = listed(repo, journal)?;
@@ -124,9 +150,15 @@ fn describe(list: &[&BackupInfo]) -> String {
         .join(", ")
 }
 
+/// The `{"ref", "id"}` of `list`, sorted by name (to compare with `expected`).
+fn pairs_of(list: &[&BackupInfo]) -> BTreeSet<(String, Oid)> {
+    list.iter().map(|b| (b.name.clone(), b.id)).collect()
+}
+
 /// Deletes backup refs (see [`BackupDeleteParams`]): only under `refs/project/backup/`, each
-/// with its expected id in one transaction (all or nothing), never one the journal names.
-/// `confirm` is always required when something would be deleted.
+/// with its expected id in one transaction (all or nothing), never one the journal or the
+/// operation in progress names. `confirm` is always required when something would be deleted;
+/// with `older_than_days` also `expected`, the set the confirmation listed.
 ///
 /// Result: [`BackupDeleteResult`].
 pub(super) fn backup_delete(
@@ -134,12 +166,16 @@ pub(super) fn backup_delete(
     BackupDeleteParams {
         refs,
         older_than_days,
+        expected,
         confirm,
     }: BackupDeleteParams,
 ) -> Out {
     // The parameters first: nothing read, nothing written.
     let wanted = match (refs, older_than_days) {
         (Some(refs), None) => {
+            if expected.is_some() {
+                return Err(invalid(msg!("engine-backup-expected-with-refs")));
+            }
             if refs.is_empty() {
                 return Err(invalid(msg!("engine-backup-refs-empty")));
             }
@@ -163,25 +199,44 @@ pub(super) fn backup_delete(
         (None, Some(days)) => return Err(invalid(msg!("engine-backup-days", value = days))),
         _ => return Err(invalid(msg!("engine-backup-selector"))),
     };
+    // `expected` (only with `older_than_days`): full ids, no name twice.
+    let expected = match expected {
+        Some(list) => {
+            let mut set = BTreeSet::new();
+            for r in list {
+                let id = full_id(&r.id)?;
+                if !set.insert((r.name.clone(), id)) {
+                    return Err(invalid(msg!("engine-backup-refs-duplicate", name = r.name)));
+                }
+            }
+            Some(set)
+        }
+        None => None,
+    };
 
     let (repo, journal) = s.repo_and_journal()?;
-    let in_journal = journal.backup_refs();
     let list = listed(repo, journal)?;
     let (chosen, kept): (Vec<&BackupInfo>, Vec<&BackupInfo>) = match &wanted {
         Some(wanted) => {
-            let named: Vec<&str> = wanted
-                .iter()
-                .filter(|(name, _)| in_journal.contains(name))
-                .map(|(name, _)| name.as_str())
-                .collect();
-            if !named.is_empty() {
+            let named_by = |pick: fn(&BackupInfo) -> bool| -> Vec<&str> {
+                wanted
+                    .iter()
+                    .filter(|(name, _)| list.iter().any(|b| b.name == *name && pick(b)))
+                    .map(|(name, _)| name.as_str())
+                    .collect()
+            };
+            let journal_named = named_by(|b| b.in_journal);
+            if !journal_named.is_empty() {
                 return Err(EngineError::NotAllowed(msg!(
                     "engine-backup-in-journal",
-                    refs = named
-                        .iter()
-                        .map(|n| format!("`{n}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    refs = quoted(&journal_named)
+                )));
+            }
+            let running = named_by(|b| b.in_operation);
+            if !running.is_empty() {
+                return Err(EngineError::NotAllowed(msg!(
+                    "engine-backup-in-operation",
+                    refs = quoted(&running)
                 )));
             }
             let mut chosen = Vec::new();
@@ -213,7 +268,7 @@ pub(super) fn backup_delete(
                 .saturating_sub(i64::try_from(days.saturating_mul(86_400)).unwrap_or(i64::MAX));
             list.iter()
                 .filter(|b| b.created < cutoff)
-                .partition(|b| !b.in_journal)
+                .partition(|b| !b.in_journal && !b.in_operation)
         }
     };
     let to_ref = |b: &&BackupInfo| BackupRef {
@@ -231,8 +286,12 @@ pub(super) fn backup_delete(
             backups_error: None,
         }));
     }
+    let by_age = wanted.is_none();
     if !confirm {
         let lost = chosen.iter().filter(|b| !b.held_elsewhere).count();
+        // With `older_than_days` the set is chosen here: the caller passes it back in
+        // `expected`, so the confirmed call deletes only what was shown.
+        let candidates: Vec<BackupRef> = chosen.iter().map(to_ref).collect();
         return Err(EngineError::ConfirmRequired {
             command: DELETE,
             reason: msg!(
@@ -242,8 +301,20 @@ pub(super) fn backup_delete(
                 refs = describe(&chosen),
                 kept = kept.len()
             ),
-            expected: None,
+            expected: by_age
+                .then(|| serde_json::to_string(&candidates).expect("the refs are serializable")),
         });
+    }
+    if by_age {
+        let Some(expected) = expected else {
+            return Err(invalid(msg!("engine-backup-expected-required")));
+        };
+        if expected != pairs_of(&chosen) {
+            return Err(EngineError::NotAllowed(msg!(
+                "engine-backup-set-changed",
+                n = chosen.len()
+            )));
+        }
     }
     let pairs: Vec<(String, Oid)> = chosen.iter().map(|b| (b.name.clone(), b.id)).collect();
     repo.delete_backups(&pairs)?;
@@ -275,6 +346,16 @@ mod tests {
         list.iter()
             .find(|b| b["ref"] == name)
             .unwrap_or_else(|| panic!("{name} not in {list:?}"))
+    }
+
+    /// The `expected` list of a `ConfirmRequired` of `backup.delete` by age.
+    fn confirm_expected(result: &Result<Value, EngineError>) -> Value {
+        match result {
+            Err(EngineError::ConfirmRequired {
+                expected: Some(e), ..
+            }) => serde_json::from_str(e).unwrap(),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     fn key(result: Result<Value, EngineError>) -> String {
@@ -402,12 +483,17 @@ mod tests {
 
         // The memory backups have no time in the name: their date (0 without a commit) is old.
         let without = r.run("backup.delete", &mut s, json!({ "older_than_days": 30 }));
+        let expected = confirm_expected(&without);
         assert_eq!(key(without), "engine-backup-delete-confirm");
+        assert_eq!(
+            expected,
+            json!([{ "ref": "refs/project/backup/index-1", "id": find(&list(&r, &mut s), "refs/project/backup/index-1")["id"] }])
+        );
         let out = run(
             &r,
             &mut s,
             "backup.delete",
-            json!({ "older_than_days": 30, "confirm": true }),
+            json!({ "older_than_days": 30, "confirm": true, "expected": expected }),
         );
         let names = |v: &Value| -> Vec<String> {
             v.as_array()
@@ -568,5 +654,96 @@ mod tests {
             key(r.run("stash.apply", &mut s, json!({ "rev": discard["id"] }))),
             "engine-stash-blocked"
         );
+    }
+
+    #[test]
+    fn by_age_the_confirmed_set_must_be_the_one_shown() {
+        let (r, mut s) = with_backups();
+        let without = r.run("backup.delete", &mut s, json!({ "older_than_days": 30 }));
+        let shown = confirm_expected(&without);
+        // The text MCP and the CLI show carries the list to pass back.
+        let text = without.unwrap_err().to_string();
+        assert!(text.contains("\"expected\": [{\"ref\""), "{text}");
+        // `confirm` without `expected`: refused, nothing deleted.
+        assert_eq!(
+            key(r.run(
+                "backup.delete",
+                &mut s,
+                json!({ "older_than_days": 30, "confirm": true })
+            )),
+            "engine-backup-expected-required"
+        );
+        // `expected` with `refs`: refused.
+        assert_eq!(
+            key(r.run(
+                "backup.delete",
+                &mut s,
+                json!({ "refs": shown, "expected": shown, "confirm": true })
+            )),
+            "engine-backup-expected-with-refs"
+        );
+        let before = list(&r, &mut s);
+        // Another id for a backup shown, or one more backup: not the set shown, nothing deleted.
+        let discard = find(&before, "refs/project/backup/discard-1").clone();
+        let other_id = json!([{ "ref": shown[0]["ref"], "id": discard["id"] }]);
+        let one_more = json!([shown[0], { "ref": discard["ref"], "id": discard["id"] }]);
+        for expected in [other_id, one_more] {
+            assert_eq!(
+                key(r.run(
+                    "backup.delete",
+                    &mut s,
+                    json!({ "older_than_days": 30, "confirm": true, "expected": expected })
+                )),
+                "engine-backup-set-changed"
+            );
+        }
+        // Fewer than shown is a change too.
+        assert_eq!(
+            key(r.run(
+                "backup.delete",
+                &mut s,
+                json!({ "older_than_days": 30, "confirm": true, "expected": [] })
+            )),
+            "engine-backup-set-changed"
+        );
+        assert_eq!(list(&r, &mut s), before, "nothing deleted");
+    }
+
+    #[test]
+    fn a_tag_object_counts_as_lost_even_if_its_commit_is_on_a_branch() {
+        let (r, mut s) = sample();
+        run(
+            &r,
+            &mut s,
+            "tag.create",
+            json!({ "name": "rel", "message": "Release notes" }),
+        );
+        run(
+            &r,
+            &mut s,
+            "tag.delete",
+            json!({ "name": "rel", "confirm": true }),
+        );
+        let backup = list(&r, &mut s)
+            .into_iter()
+            .find(|b| b["kind"] == "tag-delete")
+            .unwrap();
+        // The commit is `main`, but the tag object (message) is only in the backup: it counts
+        // among those lost (the count is of the backups not held elsewhere).
+        assert_eq!(backup["held_elsewhere"], false, "{backup}");
+        // A lightweight tag's backup is its commit, which is on `main`.
+        run(&r, &mut s, "tag.create", json!({ "name": "light" }));
+        run(
+            &r,
+            &mut s,
+            "tag.delete",
+            json!({ "name": "light", "confirm": true }),
+        );
+        let light = list(&r, &mut s)
+            .into_iter()
+            .filter(|b| b["kind"] == "tag-delete")
+            .find(|b| b["ref"] != backup["ref"])
+            .unwrap();
+        assert_eq!(light["held_elsewhere"], true, "{light}");
     }
 }

@@ -32,6 +32,8 @@ struct Listed {
     id: Oid,
     /// The commit to check (the object, or the peeled one of a tag object), if any.
     commit: Option<Oid>,
+    /// The object is a tag object (the backup of an annotated tag).
+    tag_object: bool,
     date: i64,
     subject: String,
     parents: Vec<Oid>,
@@ -68,6 +70,11 @@ impl CliBackend {
                     ),
                 });
             };
+            // A name that is not UTF-8 cannot be named back to `backup.delete` (nor shown as
+            // it is): left out, so it never stops the others from being listed or deleted.
+            let Ok(name) = std::str::from_utf8(name) else {
+                continue;
+            };
             if !symref.is_empty() {
                 continue;
             }
@@ -83,7 +90,8 @@ impl CliBackend {
                 .map(Oid::from_hex)
                 .collect::<Result<Vec<_>, _>>()?;
             list.push(Listed {
-                name: String::from_utf8_lossy(name).into_owned(),
+                tag_object: kind == b"tag",
+                name: name.to_owned(),
                 id,
                 commit,
                 date: std::str::from_utf8(date)
@@ -127,6 +135,15 @@ impl CliBackend {
             }
         }
         Ok(out)
+    }
+
+    /// The objects the tags point to (`refs/tags/`).
+    fn tag_objects(&self) -> Result<BTreeSet<Oid>, EngineError> {
+        let out = self.run(&["for-each-ref", "--format=%(objectname)", "refs/tags/"])?;
+        out.split(|&b| b == b'\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| Ok(Oid::from_hex(l.trim_ascii())?))
+            .collect()
     }
 
     /// The parents and subject of each of `ids` (`rev-list --no-walk --format`), commits only.
@@ -177,10 +194,21 @@ impl CliBackend {
             .flat_map(|b| b.parents[1..].iter().copied())
             .collect();
         let sides = self.commits_of(&sides)?;
+        // A tag object is held only by a tag that points to it: its message and signature are
+        // lost with the backup even if its commit is on a branch.
+        let tags_held = if listed.iter().any(|b| b.tag_object) {
+            self.tag_objects()?
+        } else {
+            BTreeSet::new()
+        };
         let mut list: Vec<BackupInfo> = listed
             .into_iter()
             .map(|b| {
-                let held = b.commit.is_some_and(|c| !not_held.contains(&c));
+                let held = if b.tag_object {
+                    tags_held.contains(&b.id)
+                } else {
+                    b.commit.is_some_and(|c| !not_held.contains(&c))
+                };
                 let stash_like = stash_shaped(&b.parents, |p| sides.get(p).cloned());
                 BackupInfo::new(b.name, b.id, b.date, b.subject, held, stash_like)
             })

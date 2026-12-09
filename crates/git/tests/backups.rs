@@ -3,7 +3,10 @@
 //! running the real commands, recognised by name; held elsewhere (branch, tag, remote branch)
 //! or only by a stash; delete by name and by age, with `confirm`, in one transaction; names
 //! outside the namespace, a ref moved since the list, a symbolic ref and journal-named
-//! backups refused; a stash-like backup applied by id.
+//! backups refused; a stash-like backup applied by id. Also (safety review): the backup of a
+//! rebase or squash merge stopped on a conflict (`in_operation`) never deleted, the set
+//! confirmed by age checked against `expected`, a non-UTF-8 name skipped, the tag object of an
+//! annotated tag counted as lost.
 
 mod common;
 
@@ -47,6 +50,33 @@ fn of_kind(list: &[Value], kind: &str) -> Value {
         .find(|b| b["kind"] == kind)
         .unwrap_or_else(|| panic!("no {kind} in {list:#?}"))
         .clone()
+}
+
+/// The `expected` list of a `ConfirmRequired` of `backup.delete` by age.
+fn confirm_expected(result: &Result<Value, EngineError>) -> Value {
+    match result {
+        Err(EngineError::ConfirmRequired {
+            expected: Some(e), ..
+        }) => serde_json::from_str(e).unwrap(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// The entry of `name` in the list.
+fn named(list: &[Value], name: &str) -> Value {
+    list.iter()
+        .find(|b| b["ref"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {list:#?}"))
+        .clone()
+}
+
+/// The names in `deleted` or `kept`.
+fn names(list: &Value) -> BTreeSet<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["ref"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn key(result: Result<Value, EngineError>) -> String {
@@ -551,12 +581,13 @@ fn delete_by_age() {
     assert!(mine["created"].as_i64().unwrap() < 1_800_000_000);
 
     let err = r.run("backup.delete", &mut s, json!({ "older_than_days": 30 }));
+    let shown = confirm_expected(&err);
     assert_eq!(key(err), "engine-backup-delete-confirm");
     let out = run(
         &r,
         &mut s,
         "backup.delete",
-        json!({ "older_than_days": 30, "confirm": true }),
+        json!({ "older_than_days": 30, "confirm": true, "expected": shown }),
     );
     let deleted: BTreeSet<&str> = out["deleted"]
         .as_array()
@@ -874,4 +905,252 @@ fn odd_names_and_a_detached_head_or_a_merge_in_progress() {
         .unwrap_err();
     assert!(matches!(err, EngineError::NotAllowed(_)), "{err}");
     assert_eq!(repo.git(&["status", "--porcelain"]), before);
+}
+
+/// Points the operation record at `path` (JSON with a `"backup"` field) to a backup named with
+/// an old time, created by hand on the same commit: the record of a stopped operation can then
+/// be old enough for `older_than_days` (the names the app writes carry the time of now).
+fn age_the_record(repo: &Repo, path: &str) -> (String, String) {
+    let path = repo.path().join(path);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let fresh = record["backup"].as_str().unwrap().to_owned();
+    let id = repo.rev(&fresh).to_string();
+    let kind = fresh
+        .trim_start_matches("refs/project/backup/")
+        .split('-')
+        .next()
+        .unwrap()
+        .to_owned();
+    let old = format!("refs/project/backup/{kind}-1600000000-000000000");
+    repo.git(&["update-ref", &old, &id]);
+    record["backup"] = json!(old);
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    (old, id)
+}
+
+/// The backup the operation names: listed `in_operation`, refused by name, kept by age.
+fn never_deleted_while_running(r: &Registry, s: &mut Session, repo: &Repo, old: &str, id: &str) {
+    let listed = list(r, s);
+    let entry = named(&listed, old);
+    assert_eq!(entry["in_operation"], true, "{entry}");
+    assert_eq!(entry["in_journal"], false, "{entry}");
+    assert_eq!(entry["created"], 1_600_000_000);
+    let before = backup_refs(repo);
+    let err = r.run(
+        "backup.delete",
+        s,
+        json!({ "refs": [{ "ref": old, "id": id }], "confirm": true }),
+    );
+    assert_eq!(key(err), "engine-backup-in-operation");
+    let out = run(r, s, "backup.delete", json!({ "older_than_days": 1 }));
+    assert_eq!(names(&out["deleted"]), BTreeSet::new());
+    assert_eq!(names(&out["kept"]), BTreeSet::from([old.to_owned()]));
+    assert_eq!(backup_refs(repo), before, "nothing deleted");
+}
+
+#[test]
+fn the_backup_of_a_stopped_rebase_is_never_deleted() {
+    let repo = Repo::new();
+    let c1 = repo.commit_file("a.txt", "base\n", "base");
+    let c2 = repo.commit_file("a.txt", "one\n", "one");
+    let c3 = repo.commit_file("a.txt", "two\n", "two");
+    let (r, mut s) = open(&repo);
+    // `c3` before `c2`: a conflict on `a.txt`.
+    let out = run(
+        &r,
+        &mut s,
+        "rebase.start",
+        json!({ "base": c1.to_string(), "steps": [
+            { "action": "pick", "commit": c3.to_string() },
+            { "action": "pick", "commit": c2.to_string() },
+        ] }),
+    );
+    assert_eq!(out["in_progress"], true, "{out}");
+    let fresh = out["backup"].as_str().unwrap().to_owned();
+    assert_eq!(named(&list(&r, &mut s), &fresh)["in_operation"], true);
+    let (old, id) = age_the_record(&repo, ".git/rebase-merge/project-rebase.json");
+    assert_eq!(named(&list(&r, &mut s), &fresh)["in_operation"], false);
+    never_deleted_while_running(&r, &mut s, &repo, &old, &id);
+    // The continue finds it and the journal names it from then on.
+    repo.write("a.txt", "two\n");
+    run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+    let mut done = run(&r, &mut s, "rebase.continue", json!({}));
+    while done["in_progress"] == true {
+        repo.write("a.txt", "two\n");
+        run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+        done = run(&r, &mut s, "rebase.continue", json!({}));
+    }
+    assert_eq!(done["backup"], old.as_str(), "{done}");
+    let entry = named(&list(&r, &mut s), &old);
+    assert_eq!(entry["in_operation"], false);
+    assert_eq!(entry["in_journal"], true);
+    assert_eq!(repo.rev(&old).to_string(), id);
+}
+
+#[test]
+fn the_backup_of_a_stopped_squash_is_never_deleted() {
+    let repo = Repo::new();
+    repo.commit_file("a.txt", "1\n", "first");
+    repo.diverge("theirs", "c.txt", "ours\n", "theirs\n");
+    let (r, mut s) = open(&repo);
+    let out = run(
+        &r,
+        &mut s,
+        "merge.start",
+        json!({ "rev": "theirs", "squash": true }),
+    );
+    assert_eq!(out["in_progress"], true, "{out}");
+    let (old, id) = age_the_record(&repo, ".git/project-squash.json");
+    never_deleted_while_running(&r, &mut s, &repo, &old, &id);
+    // The abort leaves no operation: the backup is an ordinary one again (not in the journal).
+    run(&r, &mut s, "merge.abort", json!({ "confirm": true }));
+    let entry = named(&list(&r, &mut s), &old);
+    assert_eq!(entry["in_operation"], false, "{entry}");
+}
+
+#[test]
+fn by_age_only_the_set_shown_is_deleted() {
+    let (repo, r, mut s) = two_backups();
+    let first = of_kind(&list(&r, &mut s), "amend")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    repo.git(&[
+        "update-ref",
+        "refs/project/backup/amend-1600000000-000000000",
+        &first,
+    ]);
+    let err = r.run("backup.delete", &mut s, json!({ "older_than_days": 30 }));
+    let shown = confirm_expected(&err);
+    // The text MCP and the CLI show has the list to pass back.
+    let text = err.unwrap_err().to_string();
+    assert!(text.contains("\"expected\": [{\"ref\""), "{text}");
+    assert_eq!(
+        shown,
+        json!([{ "ref": "refs/project/backup/amend-1600000000-000000000", "id": first }])
+    );
+    // Another old backup appears after the confirmation: refused, nothing deleted.
+    repo.git(&[
+        "update-ref",
+        "refs/project/backup/amend-1600000001-000000000",
+        &first,
+    ]);
+    let before = backup_refs(&repo);
+    let err = r.run(
+        "backup.delete",
+        &mut s,
+        json!({ "older_than_days": 30, "confirm": true, "expected": shown }),
+    );
+    assert_eq!(key(err), "engine-backup-set-changed");
+    let err = r.run(
+        "backup.delete",
+        &mut s,
+        json!({ "older_than_days": 30, "confirm": true }),
+    );
+    assert_eq!(key(err), "engine-backup-expected-required");
+    assert_eq!(backup_refs(&repo), before);
+}
+
+#[test]
+fn a_backup_name_that_is_not_utf8_is_skipped() {
+    let (repo, r, mut s) = two_backups();
+    let first = of_kind(&list(&r, &mut s), "amend")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    repo.git(&[
+        "update-ref",
+        "refs/project/backup/amend-1600000000-000000000",
+        &first,
+    ]);
+    // A loose ref whose name has a byte that is not UTF-8 (git accepts it).
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = repo.path().join(".git/refs/project/backup");
+        let name = std::ffi::OsStr::from_bytes(b"amend-\xff");
+        std::fs::write(dir.join(name), format!("{first}\n")).unwrap();
+        let raw = repo.git_output(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/project/backup/",
+        ]);
+        assert!(raw.stdout.contains(&0xff), "git lists it");
+        let listed = list(&r, &mut s);
+        assert!(
+            listed
+                .iter()
+                .all(|b| !b["ref"].as_str().unwrap().contains('\u{fffd}')),
+            "{listed:#?}"
+        );
+        let err = r.run("backup.delete", &mut s, json!({ "older_than_days": 30 }));
+        let shown = confirm_expected(&err);
+        let out = run(
+            &r,
+            &mut s,
+            "backup.delete",
+            json!({ "older_than_days": 30, "confirm": true, "expected": shown }),
+        );
+        assert_eq!(
+            names(&out["deleted"]),
+            BTreeSet::from(["refs/project/backup/amend-1600000000-000000000".to_owned()])
+        );
+        assert!(dir.join(name).exists(), "left alone");
+    }
+}
+
+#[test]
+fn the_tag_object_of_an_annotated_tag_counts_as_lost() {
+    let repo = Repo::new();
+    repo.commit_file("a.txt", "1\n", "first");
+    repo.annotated_tag("rel", "HEAD", "Release notes");
+    repo.tag("light", "HEAD");
+    let (r, mut s) = open(&repo);
+    run(
+        &r,
+        &mut s,
+        "tag.delete",
+        json!({ "name": "rel", "confirm": true }),
+    );
+    run(
+        &r,
+        &mut s,
+        "tag.delete",
+        json!({ "name": "light", "confirm": true }),
+    );
+    let listed = list(&r, &mut s);
+    let tags: Vec<&Value> = listed
+        .iter()
+        .filter(|b| b["kind"] == "tag-delete")
+        .collect();
+    assert_eq!(tags.len(), 2);
+    let annotated = tags
+        .iter()
+        .find(|b| b["subject"] == "Release notes")
+        .unwrap();
+    let light = tags.iter().find(|b| b["ref"] != annotated["ref"]).unwrap();
+    // The commit is on `main`: the lightweight one is held, the tag object is not.
+    assert_eq!(annotated["held_elsewhere"], false, "{annotated}");
+    assert_eq!(light["held_elsewhere"], true, "{light}");
+    // A new session (its journal does not name them): the confirmation counts one as lost.
+    let (r, mut s) = open(&repo);
+    let refs: Vec<Value> = [annotated, light]
+        .iter()
+        .map(|b| json!({ "ref": b["ref"], "id": b["id"] }))
+        .collect();
+    match r.run("backup.delete", &mut s, json!({ "refs": refs })) {
+        Err(EngineError::ConfirmRequired { reason, .. }) => {
+            let lost = reason.args().iter().find(|(n, _)| n == "lost").unwrap();
+            assert_eq!(format!("{:?}", lost.1), "Number(1.0)");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Recreated on the same tag object: held again.
+    repo.git(&[
+        "update-ref",
+        "refs/tags/rel",
+        annotated["id"].as_str().unwrap(),
+    ]);
+    let again = named(&list(&r, &mut s), annotated["ref"].as_str().unwrap());
+    assert_eq!(again["held_elsewhere"], true, "{again}");
 }

@@ -190,7 +190,7 @@ pub fn is_backup_ref(name: &str) -> bool {
 /// A backup ref, as `backup.list` returns it.
 ///
 /// JSON: `{"ref", "id", "kind", "created", "subject", "held_elsewhere", "in_journal",
-/// "stash_like"}`.
+/// "in_operation", "stash_like"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupInfo {
     /// The full ref name (`refs/project/backup/amend-1712345678-000000001`).
@@ -210,11 +210,18 @@ pub struct BackupInfo {
     /// rev-list <id> --not --branches --tags --remotes` does not print it): deleting the
     /// backup does not make it unreachable. A stash, another backup or HEAD do not count
     /// (§7: they are volatile). A remote-tracking branch is volatile too (a fetch moves it),
-    /// but it is what the user sees as "already on a branch".
+    /// but it is what the user sees as "already on a branch". A tag object (annotated tag) is
+    /// held only by a tag that points to that same tag object: its message and signature are
+    /// not in the commit.
     pub held_elsewhere: bool,
     /// An entry of the session journal names it (`edit.undo`/`edit.redo` may still need it):
     /// `backup.delete` refuses it.
     pub in_journal: bool,
+    /// The operation in progress names it (the record of a rebase or of a squash merge the app
+    /// started and that stopped): `rebase.continue`/`merge.continue` will put it in the
+    /// journal, and an unexpected result sends the user to it. `backup.delete` refuses it.
+    #[serde(default)]
+    pub in_operation: bool,
     /// The commit has the shape of a stash (`git stash create`: parents HEAD and the index
     /// commit, whose only parent is HEAD, and optionally a third parent without parents with
     /// the untracked files): `stash.apply {"rev": id}` can apply it.
@@ -223,7 +230,7 @@ pub struct BackupInfo {
 
 impl BackupInfo {
     /// The entry for ref `name` on `id`, with `date` (commit or tag date) used if the name has
-    /// no time; `in_journal` is filled in by the command.
+    /// no time; `in_journal` and `in_operation` are filled in by the command.
     pub fn new(
         name: String,
         id: Oid,
@@ -241,6 +248,7 @@ impl BackupInfo {
             subject,
             held_elsewhere,
             in_journal: false,
+            in_operation: false,
             stash_like,
         }
     }

@@ -11,16 +11,20 @@ engine-backup-delete-confirm = deletes { $n ->
     [one] 1 backup
    *[other] { $n } backups
 } for good ({ $refs }); { $lost ->
-    [0] all their commits are also on a branch, a tag or a remote branch
-    [one] 1 of them holds commits found on no branch, tag or remote branch: once git's garbage collection removes them they are lost
-   *[other] { $lost } of them hold commits found on no branch, tag or remote branch: once git's garbage collection removes them they are lost
+    [0] all their commits (and tags) are also on a branch, a tag or a remote branch
+    [one] 1 of them holds commits (or an annotated tag's message and signature) found on no branch, tag or remote branch: once git's garbage collection removes them they are lost
+   *[other] { $lost } of them hold commits (or an annotated tag's message and signature) found on no branch, tag or remote branch: once git's garbage collection removes them they are lost
 }{ $kept ->
     [0] {""}
-   *[other] . { $kept } kept because the operation journal names them
-}
+   *[other] . { $kept } kept because the operation journal or the operation in progress names them
+}. Only this session's journal is checked: the undo of another window or program on this repository may still need them
 engine-backup-deleted-note = { $n ->
     [0] no backup deleted
     [one] 1 backup deleted
    *[other] { $n } backups deleted
 }. The commits stay in the repository until git's own garbage collection, so for a while their ids still work (for example with `branch.create`), but that is not guaranteed
 engine-backup-still-there = git reported the backups deleted, but { $refs } are still there: list the backups again
+engine-backup-in-operation = { $refs }: the operation in progress (a rebase or a squash merge stopped on a conflict) names them, its continue records them for the undo: nothing deleted. Finish or abort it first
+engine-backup-expected-with-refs = `expected` goes only with `older_than_days`: with `refs` each backup already carries its id
+engine-backup-expected-required = with `older_than_days` and `"confirm": true` also give `expected`: the backups the confirmation listed (`{"{"}"ref", "id"{"}"}`, as the error without `confirm` gives them)
+engine-backup-set-changed = the backups old enough are no longer the ones listed in the confirmation (now { $n }): nothing deleted. Ask again without `confirm`

@@ -75,8 +75,8 @@ backup-stash-like-hint = Ha la forma di uno stash: si può applicare al working 
 backup-apply-name = Backup { $id }
 backup-deleted-none = Nessun backup ha più di { $days } giorni
 backup-deleted-kept = { $n ->
-    [one] ; 1 tenuto perché «Annulla» o «Ripeti» potrebbero servirsene
-   *[other] ; { $n } tenuti perché «Annulla» o «Ripeti» potrebbero servirsene
+    [one] ; 1 tenuto perché «Annulla», «Ripeti» o l'operazione in corso potrebbero servirsene
+   *[other] ; { $n } tenuti perché «Annulla», «Ripeti» o l'operazione in corso potrebbero servirsene
 }
 backup-delete-check-label = Verifica prima di eliminare i backup
 backup-delete-label = Eliminazione dei backup
@@ -98,7 +98,7 @@ backup-count = { $n ->
 }
 backup-delete-old = Elimina quelli più vecchi di { $days } giorni… ({ $n })
 backup-delete-old-hint = Elimina tutti i backup salvati più di { $days } giorni fa, dopo una conferma che dice cosa si perde
-backup-delete-old-hint-kept = Elimina tutti i backup salvati più di { $days } giorni fa, dopo una conferma che dice cosa si perde; { $kept } tenuti perché «Annulla» o «Ripeti» potrebbero servirsene
+backup-delete-old-hint-kept = Elimina tutti i backup salvati più di { $days } giorni fa, dopo una conferma che dice cosa si perde; { $kept } tenuti perché «Annulla», «Ripeti» o l'operazione in corso potrebbero servirsene
 backup-delete-old-none = Nessun backup ha più di { $days } giorni
 backup-refresh = Aggiorna
 backup-refresh-hint = Rileggi i backup
@@ -137,3 +137,11 @@ backup-delete-confirm = Elimina
 backup-delete-refused-title = Nulla eliminato
 backup-delete-refused-note = L'elenco viene riletto.
 backup-dialog-close = Chiudi
+backup-in-operation = L'operazione in corso (un rebase o un merge squash fermo su un conflitto) ne ha ancora bisogno: per ora non si può eliminare.
+backup-in-operation-hint = Il rebase o merge squash in corso nomina questo backup: il suo «Continua» lo registra per «Annulla», e se il risultato non è quello atteso è la via per tornare indietro. Si potrà eliminare quando l'operazione sarà conclusa o interrotta
+backup-badge-operation = in corso
+backup-delete-in-operation = { $n ->
+    [one] 1 dei backup selezionati appartiene all'operazione in corso (rebase o merge squash): non si può eliminare finché non è conclusa o interrotta
+   *[other] { $n } dei backup selezionati appartengono all'operazione in corso (rebase o merge squash): non si possono eliminare finché non è conclusa o interrotta
+}
+backup-delete-no-list = Il controllo non ha detto quali backup eliminerebbe: niente eliminato. Riprovare

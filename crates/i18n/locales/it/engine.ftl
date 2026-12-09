@@ -15,6 +15,7 @@ engine-not-allowed = operazione rifiutata: { $reason }
 engine-stale-diff = il diff di `{ $path }` non è più quello letto ({ $reason }): niente modificato, rileggere il diff e rifare la selezione
 engine-nothing-to-commit = niente da committare: l'indice è uguale a HEAD. Mettere in stage le modifiche (`index.stage`), oppure usare `amend` per cambiare solo il messaggio dell'ultimo commit
 engine-confirm-required = `{ $command }` chiede una conferma: { $reason }. Niente modificato; per procedere ripetere il comando con `"confirm": true`
+engine-confirm-required-expected = `{ $command }` chiede una conferma: { $reason }. Niente modificato; per procedere ripetere il comando con `"confirm": true` e `"expected": { $expected }`
 engine-post-commit-id-backup = il commit { $id } è stato creato, ma { $reason }; il commit riscritto da `amend` è salvato in `{ $backup }`: non ripetere il commit, rileggere stato e log
 engine-post-commit-id = il commit { $id } è stato creato, ma { $reason }: non ripetere il commit, rileggere stato e log
 engine-post-commit-backup = il commit è stato creato, ma { $reason }; il commit riscritto da `amend` è salvato in `{ $backup }`: non ripetere il commit, rileggere stato e log

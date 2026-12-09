@@ -510,7 +510,7 @@ impl Registry {
         self.add(
             "backup.list",
             "Backups saved by the app",
-            r#"{} -> {"backups": [{"ref", "id", "kind", "created", "subject", "held_elsewhere", "in_journal", "stash_like"}]} (newest first)"#,
+            r#"{} -> {"backups": [{"ref", "id", "kind", "created", "subject", "held_elsewhere", "in_journal", "in_operation", "stash_like"}]} (newest first)"#,
             Read,
             backup::backup_list,
         )
@@ -518,7 +518,7 @@ impl Registry {
         self.add(
             "backup.delete",
             "Delete backups for good",
-            r#"{"refs": [{"ref": string, "id": full oid seen in backup.list}] | "older_than_days": number (>= 1), "confirm": true} -> {"deleted": [{"ref", "id"}], "kept": [{"ref", "id"}], "note", "backups"}"#,
+            r#"{"refs": [{"ref": string, "id": full oid seen in backup.list}] | "older_than_days": number (>= 1) with "expected": [{"ref", "id"}] given by the confirmation, "confirm": true} -> {"deleted": [{"ref", "id"}], "kept": [{"ref", "id"}], "note", "backups"}"#,
             Write,
             backup::backup_delete,
         );

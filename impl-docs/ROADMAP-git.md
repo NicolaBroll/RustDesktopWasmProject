@@ -1318,7 +1318,13 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   re-reads the journal, whose answer cleared the message from the status bar. Tests: 7 unit
   tests (`backup_tests.rs`) and the smoke test `the_backups_view_lists_recovers_and_deletes`;
   checked on Xvfb at 1200x760 and 760x520, English and Italian (`target/shots/s68-*.png`).
-  `safety-reviewer` review: pending.
+  `safety-reviewer` review: one blocker (the backup of a running rebase/squash merge was
+  deletable) fixed with `in_operation` (from the rebase and squash records: refused by name,
+  kept by age); also `older_than_days` + `confirm` now requires `expected`, the set the
+  confirmation listed (`ConfirmRequired.expected`, JSON; a different set → nothing deleted; the
+  UI sends back the list it showed), non-UTF-8 backup names skipped, an annotated tag's backup
+  counted as lost (tag object held only by a tag on it), the confirmation says only this
+  session's journal is checked; docs on gc pruning by object mtime. CLI and memory tests added.
 
 ### S69 — Files at a revision: browse, view, restore
 - [ ] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`

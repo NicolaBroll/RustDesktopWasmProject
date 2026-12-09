@@ -167,6 +167,9 @@ fn row(
     if info.in_journal {
         parts.push(tr!("backup-badge-journal"));
     }
+    if info.in_operation {
+        parts.push(tr!("backup-badge-operation"));
+    }
     if info.stash_like {
         parts.push(tr!("backup-badge-stash-like"));
     }
@@ -259,6 +262,15 @@ pub(crate) fn backup_panel(ui: &mut Ui, repo: &RepoView, writing: bool, actions:
             .wrap(),
         )
         .on_hover_text(tr!("backup-in-journal-hint"));
+    }
+    if info.in_operation {
+        ui.add(
+            egui::Label::new(
+                RichText::new(tr!("backup-in-operation")).color(ui.visuals().warn_fg_color),
+            )
+            .wrap(),
+        )
+        .on_hover_text(tr!("backup-in-operation-hint"));
     }
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| panel_actions(ui, backups, info, count, can_write, actions));
@@ -420,7 +432,7 @@ fn apply_dialog(ui: &mut Ui, repo: &RepoView, info: &BackupInfo, actions: &mut V
 fn delete_dialog(ui: &mut Ui, target: &Target, reason: &str, actions: &mut Vec<Action>) {
     let title = match target {
         Target::Refs(refs) => tr!("backup-delete-title", n = refs.len()),
-        Target::Old => tr!("backup-delete-old-title", days = backup::OLD_DAYS),
+        Target::Old(_) => tr!("backup-delete-old-title", days = backup::OLD_DAYS),
     };
     ui.heading(RichText::new(title).color(ui.visuals().error_fg_color));
     ui.add_space(6.0);

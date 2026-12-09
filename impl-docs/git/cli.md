@@ -146,9 +146,12 @@ cargo run -p project-cli -- --repo . run --cmd backup.list
 cargo run -p project-cli -- --repo . run --cmd 'branch.create={"name":"recovered","start":"<id from backup.list>"}'
 cargo run -p project-cli -- --repo . run --cmd 'stash.apply={"rev":"<id of a stash-like backup>"}'
 # delete for good: always "confirm":true (without it the error says what would be lost); each ref with the id
-# seen in the list (a ref changed since then is refused); backups the journal names are refused / kept
+# seen in the list (a ref changed since then is refused); backups the journal or the operation in progress
+# (stopped rebase / squash merge) names are refused / kept. By age, the error without confirm ends with
+# "expected": [...]: pass that list back with confirm (a different set of old backups now -> refused)
 cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"refs":[{"ref":"refs/project/backup/amend-1712345678-000000001","id":"<id from backup.list>"}],"confirm":true}'
-cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30}' --cmd 'backup.delete={"older_than_days":30,"confirm":true}'
+cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30}'
+cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30,"confirm":true,"expected":[{"ref":"refs/project/backup/amend-1600000000-000000000","id":"<id>"}]}'
 # graph that also includes the commits the stashes were created on
 cargo run -p project-cli -- --repo . run --cmd 'repo.log={"all":true,"stashes":true,"limit":20}'
 # merge of a branch into the active branch (fast-forward or merge commit; undoable with edit.undo)

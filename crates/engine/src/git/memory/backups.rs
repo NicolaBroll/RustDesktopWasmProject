@@ -73,6 +73,14 @@ impl MemoryBackend {
             .filter(|(name, _)| [HEADS, TAGS, REMOTES].iter().any(|p| name.starts_with(p)))
             .map(|(_, entry)| entry.target);
         let held: BTreeSet<Oid> = self.reachable_from(starts);
+        // A tag object is held only by a tag that still points to it: otherwise its message
+        // and signature are lost with the backup, even if its commit is on a branch.
+        let tag_objects_held: BTreeSet<Oid> = self
+            .refs
+            .iter()
+            .filter(|(name, _)| name.starts_with(TAGS))
+            .filter_map(|(_, entry)| entry.tag_object)
+            .collect();
         let mut list: Vec<BackupInfo> = self
             .raw_backups()
             .into_iter()
@@ -85,7 +93,11 @@ impl MemoryBackend {
                     raw.id,
                     commit.map_or(0, |c| c.committer.time),
                     commit.map_or_else(String::new, |c| c.summary.clone()),
-                    held.contains(&commit_id),
+                    if commit_id == raw.id {
+                        held.contains(&commit_id)
+                    } else {
+                        tag_objects_held.contains(&raw.id)
+                    },
                     raw.stash_like,
                 )
             })

@@ -242,9 +242,11 @@ pub enum EngineError {
     ConfirmRequired {
         command: &'static str,
         reason: Message,
-        /// The full id (40 digits) to repeat in `"expected"` to confirm: for the force of
+        /// The value to repeat in `"expected"` to confirm: the full id (40 digits) for the force of
         /// `remote.push` (the local remote-tracking branch read now) and for `stash.drop` (the stash to
-        /// delete), which is also in the text of `reason`; `None` for the other commands.
+        /// delete), which is also in the text of `reason`; for `backup.delete` with
+        /// `older_than_days` the backups it would delete, as a JSON list of `{"ref", "id"}`;
+        /// `None` for the other commands. The error's text (MCP, CLI) repeats it.
         expected: Option<String>,
     },
     /// The commit **succeeded**, but afterwards something does not add up: HEAD moved by a
@@ -405,12 +407,33 @@ impl EngineError {
             }
             E::NothingToCommit => msg!("engine-nothing-to-commit"),
             E::ConfirmRequired {
-                command, reason, ..
+                command,
+                reason,
+                expected: None,
             } => msg!(
                 "engine-confirm-required",
                 command = *command,
                 reason = reason
             ),
+            // The text MCP and the CLI show: the value to pass back, as JSON (an id is a
+            // string, the backups of `backup.delete` a list).
+            E::ConfirmRequired {
+                command,
+                reason,
+                expected: Some(expected),
+            } => {
+                let json = if expected.starts_with('[') {
+                    expected.clone()
+                } else {
+                    format!("\"{expected}\"")
+                };
+                msg!(
+                    "engine-confirm-required-expected",
+                    command = *command,
+                    reason = reason,
+                    expected = json
+                )
+            }
             E::PostCommit {
                 commit,
                 backup,

@@ -15,6 +15,7 @@ engine-not-allowed = operation refused: { $reason }
 engine-stale-diff = the diff of `{ $path }` is no longer the one that was read ({ $reason }): nothing changed, reload the diff and select again
 engine-nothing-to-commit = nothing to commit: the index matches HEAD. Stage the changes (`index.stage`), or use `amend` to change only the message of the last commit
 engine-confirm-required = `{ $command }` needs confirmation: { $reason }. Nothing changed; to proceed, repeat the command with `"confirm": true`
+engine-confirm-required-expected = `{ $command }` needs confirmation: { $reason }. Nothing changed; to proceed, repeat the command with `"confirm": true` and `"expected": { $expected }`
 engine-post-commit-id-backup = commit { $id } was created, but { $reason }; the commit rewritten by `amend` is saved in `{ $backup }`: do not repeat the commit, reload status and log
 engine-post-commit-id = commit { $id } was created, but { $reason }: do not repeat the commit, reload status and log
 engine-post-commit-backup = the commit was created, but { $reason }; the commit rewritten by `amend` is saved in `{ $backup }`: do not repeat the commit, reload status and log

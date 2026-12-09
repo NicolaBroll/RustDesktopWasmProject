@@ -2546,6 +2546,45 @@ fn frame_budget_of_coloured_10_000_line_diffs() {
     }
 }
 
+#[test]
+fn the_backups_view_deletes_by_age_only_what_it_listed() {
+    use crate::backup::Action as B;
+    let mut screen = sample();
+    // An index backup (old: no date in memory) and a discard one (the journal keeps it).
+    let tab = &mut screen.app.tabs[0];
+    tab.executor
+        .submit("index.stage", serde_json::json!({ "paths": ["README.md"] }));
+    tab.executor.submit(
+        "worktree.discard",
+        serde_json::json!({ "paths": ["src/lib.rs"], "confirm": true }),
+    );
+    screen.frames(2);
+    screen.act(A::Backup(B::Open));
+    screen.shows(
+        A::Backup(B::DeleteOld),
+        &[
+            "Delete the backups older than 30 days?",
+            "refs/project/backup/index-1",
+        ],
+    );
+    // The dialog keeps the list the engine gave and sends it back with `confirm`.
+    match screen.repo().backups.dialog() {
+        Some(crate::backup::Dialog::Delete {
+            target: crate::backup::Target::Old(Some(list)),
+            ..
+        }) => {
+            let names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+            assert_eq!(names, ["refs/project/backup/index-1"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let painted = screen.act(A::Backup(B::ConfirmDelete));
+    assert_shows(&painted, &["1 backup deleted"]);
+    let left = screen.repo().backups.list().unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].name.contains("discard"));
+}
+
 /// The status bar's message of the tab.
 fn status_line(screen: &Screen) -> String {
     format!("{} | {}", &*screen.tab().notice, screen.tab().error)
@@ -2648,7 +2687,7 @@ fn the_backups_view_lists_recovers_and_deletes() {
         A::Backup(B::DeleteOld),
         &[
             "Delete the backups older than 30 days?",
-            "1 kept because the operation journal names them",
+            "1 kept because the operation journal or the operation in progress names them",
         ],
     );
     screen.act(A::Backup(B::CloseDialog));

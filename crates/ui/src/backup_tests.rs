@@ -11,6 +11,7 @@ fn info(n: u64, kind: BackupKind, created: i64, in_journal: bool) -> BackupInfo 
         subject: format!("s{n}"),
         held_elsewhere: false,
         in_journal,
+        in_operation: false,
         stash_like: kind == BackupKind::Discard,
     }
 }
@@ -73,6 +74,7 @@ fn delete_asks_the_engine_then_confirms_with_the_ids_seen() {
         Err("confirmation required".into()),
         Some(ErrorKind::ConfirmRequired),
         Some("deletes 2 backups for good".into()),
+        None,
     );
     assert!(matches!(asked, Deleted::Shown));
     assert!(matches!(
@@ -89,7 +91,7 @@ fn delete_asks_the_engine_then_confirms_with_the_ids_seen() {
         "backups": left,
     });
     assert!(matches!(
-        b.receive_delete(Ok(result), None, None),
+        b.receive_delete(Ok(result), None, None, None),
         Deleted::Done(_)
     ));
     assert_eq!(b.list().unwrap().len(), 1);
@@ -112,6 +114,7 @@ fn a_refusal_stays_in_the_dialog_until_closed() {
     let refused = b.receive_delete(
         Err("changed since it was listed".into()),
         Some(ErrorKind::NotAllowed),
+        None,
         None,
     );
     assert!(matches!(refused, Deleted::Refused));
@@ -141,4 +144,67 @@ fn delete_old_sends_the_days() {
     assert_eq!(params["older_than_days"], 30);
     assert_eq!(params["confirm"], false);
     assert!(params.get("refs").is_none());
+}
+
+#[test]
+fn delete_old_confirms_only_the_backups_the_engine_listed() {
+    let mut b = sample();
+    b.start_delete_old().unwrap();
+    let listed = json!([{ "ref": "refs/project/backup/amend-2", "id": oid(2).to_string() }]);
+    let asked = b.receive_delete(
+        Err("confirmation required".into()),
+        Some(ErrorKind::ConfirmRequired),
+        Some("deletes 1 backup for good".into()),
+        Some(listed.to_string()),
+    );
+    assert!(matches!(asked, Deleted::Shown));
+    let params = b.confirm_delete().expect("confirmed");
+    assert_eq!(params["confirm"], true);
+    assert_eq!(params["older_than_days"], 30);
+    assert_eq!(params["expected"], listed);
+    // The engine refuses a set changed since: the dialog says why.
+    let refused = b.receive_delete(
+        Err("no longer the ones listed".into()),
+        Some(ErrorKind::NotAllowed),
+        None,
+        None,
+    );
+    assert!(matches!(refused, Deleted::Refused));
+}
+
+#[test]
+fn delete_old_without_the_list_is_not_confirmed() {
+    let mut b = sample();
+    b.start_delete_old().unwrap();
+    let asked = b.receive_delete(
+        Err("confirmation required".into()),
+        Some(ErrorKind::ConfirmRequired),
+        Some("deletes 1 backup for good".into()),
+        None,
+    );
+    assert!(matches!(asked, Deleted::Refused));
+    assert!(matches!(
+        b.dialog(),
+        Some(Dialog::Delete {
+            phase: Phase::Refused(_),
+            ..
+        })
+    ));
+    assert!(b.confirm_delete().is_none());
+}
+
+#[test]
+fn a_backup_of_the_operation_in_progress_is_kept_and_cannot_be_deleted() {
+    let mut running = info(5, BackupKind::Rebase, NOW - 60 * DAY, false);
+    running.in_operation = true;
+    let mut b = listed(vec![
+        running,
+        info(2, BackupKind::Amend, NOW - 40 * DAY, false),
+    ]);
+    assert_eq!(b.old(NOW), (1, 1));
+    b.select(b.list().unwrap()[0].name.clone(), false);
+    assert_eq!(b.shown().unwrap().kind, BackupKind::Rebase);
+    assert!(b.delete_blocked().is_some());
+    assert!(b.start_delete().is_none());
+    assert!(tooltip(b.shown().unwrap()).contains(&tr!("backup-in-operation-hint")));
 }

@@ -17,7 +17,7 @@ Parameters: `{}`.
 
 Read-only; reads the session journal (`needs_session`: not run on a reader, §6). Result:
 `{"backups": [{"ref", "id", "kind", "created", "subject", "held_elsewhere", "in_journal",
-"stash_like"}]}`, newest first (`created` descending, then `ref`). Symbolic refs under the
+"in_operation", "stash_like"}]}`, newest first (`created` descending, then `ref`). Symbolic refs under the
 namespace are left out (the app never writes one).
 
 - `ref`: the full name; `id`: the object it points to (a commit; for `tag-delete` of an
@@ -51,10 +51,24 @@ namespace are left out (the app never writes one).
   branch, so deleting the backup does not make it unreachable. A stash, another backup, HEAD
   and the parent of an index backup do not count (§7: volatile). A remote-tracking branch is
   volatile too (a fetch moves it) but counts here: it is what the user sees as "already on a
-  branch" in the graph.
+  branch" in the graph. A **tag object** (`tag-delete` of an annotated tag) is held only by a tag
+  that points to that same tag object: its message and signature are not in the commit, so the
+  backup of an annotated tag whose commit is on a branch is still "only here" and counts among
+  those lost in the confirmation.
 - `in_journal`: an entry of the session journal (done or undone) names the ref anywhere
   (`backup`, `undo_backups`, the worktree, stash, clean, lines, ignore, remote records, the
-  arguments of the description): `edit.undo`/`edit.redo` may still need it.
+  arguments of the description): `edit.undo`/`edit.redo` may still need it. Only **this
+  session's** journal: the journal is in memory, per session, so a backup the undo of another
+  window of the app (or of another MCP/CLI session) still needs is `in_journal: false` here and
+  can be deleted from here; the confirmation says so.
+- `in_operation`: the operation in progress names it (`repo.operation()`): the `backup` of the
+  `RebaseRecord` (`rebase-merge/project-rebase.json`: `rebase.start`, and `remote.pull` with
+  rebase) and of the `SquashRecord` (`project-squash.json`: `merge.start` with `squash`) of an
+  operation the app started that stopped on a conflict, a hook or a signature. The journal names
+  that backup only once `rebase.continue`/`merge.continue` conclude, and
+  `engine-rebase-unexpected-result` sends the user to it. These are the only operation records
+  with a backup: a stopped cherry-pick, revert, ordinary merge or pull with merge keeps no
+  record, and their backup is the branch before, which does not move while they are stopped.
 - `stash_like`: the commit has the shape `git stash create` gives (see `stash.apply {"rev"}`):
   the UI offers "Apply to the working tree…" for it. In practice: `stash`, the `redo` of a stash
   push, `discard` and `reset` without raw bytes. A `discard`/`reset` with raw bytes (files whose
@@ -80,13 +94,27 @@ of saving one:
   deleted. That id is also the old value of the transaction (below), so a ref moved between the
   command's check and git is refused by git under the ref's lock. With `older_than_days` the
   command lists the backups itself and passes the ids it read.
-- **Journal.** A backup named by the journal is refused with `refs` (`NotAllowed`, nothing
-  deleted); `older_than_days` skips it and lists it in `kept`.
+- **Journal and operation.** A backup named by the journal (`in_journal`) or by the operation in
+  progress (`in_operation`) is refused with `refs` (`NotAllowed`, `engine-backup-in-journal` /
+  `engine-backup-in-operation`, nothing deleted); `older_than_days` skips it and lists it in
+  `kept`.
 - **Age.** `older_than_days`: the backups with `created` strictly before now − days × 86400.
+- **The set seen, by age.** With `older_than_days` the command chooses the backups, so the
+  confirmed call could choose others than the confirmation showed (a backup aged past the
+  limit, one the journal released, another process). So the `ConfirmRequired` without `confirm`
+  carries the chosen set in its `expected` (a JSON list `[{"ref", "id"}]`; the error's text,
+  what MCP and the CLI show, ends with `"expected": [...]`, key
+  `engine-confirm-required-expected`), and `"confirm": true` with `older_than_days` **requires**
+  `"expected"` (missing → `InvalidParams` `engine-backup-expected-required`, as `stash.drop`
+  requires its `expected`). If the set chosen now (names and ids, in any order) is not exactly
+  `expected` → `NotAllowed` `engine-backup-set-changed`, nothing deleted: ask again. `expected`
+  with `refs` → `InvalidParams` (each ref already carries its id). The UI keeps the list from the
+  check (`Done::confirm_expected`) and sends it back with the click.
 - **`confirm` always.** Without it, `ConfirmRequired` with how many backups would go, their names,
-  kinds and subjects, how many hold commits found on no branch, tag or remote branch (those are
-  lost once git's gc runs; a commit held only by other backups being deleted counts as lost,
-  since `held_elsewhere` ignores backups) and how many are kept for the journal. With
+  kinds and subjects, how many hold commits (or tag objects) found on no branch, tag or remote
+  branch (those are lost once git's gc runs; a commit held only by other backups being deleted
+  counts as lost, since `held_elsewhere` ignores backups), how many are kept for the journal or
+  the operation in progress, and that only this session's journal is checked. With
   `older_than_days` and nothing old enough the result comes back at once, empty, with or without
   `confirm`: nothing would be lost and nothing is written.
 - **All or nothing.** One transaction for all the refs (see "CliBackend").
@@ -120,11 +148,15 @@ No command of its own:
 refs/project/backup/` (one call; symbolic refs skipped). Held elsewhere: `git
 --no-replace-objects rev-list --not --branches --tags --remotes --not --end-of-options <ids>`
 prints the commits **not** reachable from them, so an id missing from the output is held (tag
-objects are checked through the peeled commit; ids in groups of 400 so the command line stays
+objects are checked apart, below; ids in groups of 400 so the command line stays
 short on Windows). Stash shape: for the commits with two or three parents, `rev-list --no-walk
 --format=%H%x00%P%x00%s --end-of-options <second and third parents>` (the `commit <id>` header
 lines are skipped: `--no-commit-header` is git 2.33). `--no-replace-objects`: the real history,
-the one gc sees. No lock is taken.
+the one gc sees. Tag objects: `for-each-ref --format=%(objectname) refs/tags/` (only if a
+backup is a tag object): held if a tag points to it. A ref name that is not valid UTF-8 (git
+accepts any byte >= 0x80) is left out of the list: it could not be named back to
+`backup.delete` (names are JSON strings) and, read lossily, would make every `older_than_days`
+fail; it stays for the terminal. No lock is taken.
 
 **Delete**: one `git update-ref -z --stdin` with `start`, then per backup `option no-deref` and
 `delete <ref> <expected id>`, then `commit` (`start`/`commit` since git 2.28; CI runs 2.30). Git
@@ -135,9 +167,11 @@ remove its target. If the transaction fails, each ref is re-read: one that chang
 (a `reference-transaction` hook that refuses, a lock). After a successful transaction the list is
 re-read: a ref still there is an error naming it. Deleting a ref also deletes its reflog, as
 `git update-ref -d` does; the objects stay until gc. Names come from the list and go only on
-stdin, so a name starting with `-` is never read as an option. Allowed with an operation in
-progress or a detached HEAD: it touches neither (the backups an abort writes are made at the
-abort).
+stdin, so a name starting with `-` is never read as an option. With a detached HEAD it is
+allowed (it touches neither HEAD nor the worktree). With an operation in progress it is allowed
+**except for the backups that operation names** (`in_operation`, above): those are refused by
+name and kept by age, because the operation's continue records them for the undo and its
+unexpected results point to them (the backups an abort writes are made at the abort).
 
 **Apply by id** (`stash.apply {"rev"}`): `rev-parse --verify --quiet <id>^{commit}` must give the
 id itself (a tag object or another object is refused), parents and subjects as above, then the
@@ -166,3 +200,14 @@ the ids seen.
 
 `stash.apply {"rev"}` does not go into the journal, like `stash.apply` ([stash.md](stash.md)); the
 backup stays, so the apply can be repeated after undoing the local changes by hand.
+
+## Known limits
+
+- **gc.** Deleting a backup leaves its objects unreachable; git prunes unreachable objects at an
+  automatic gc once they are older than `gc.pruneExpire` (default 2 weeks), and that age is the
+  **mtime of the object file**, not the time of the delete. The objects of an old backup are
+  usually old already, so they may go at the very next auto gc: the ids in `deleted` are a
+  courtesy, not a promise (`note` says so).
+- **Other sessions' journals.** `in_journal` knows only this session's journal (see
+  `backup.list`); the confirmation says so.
+- **M2, M3 of the S68 safety review** (judged cosmetic / harmless) are left as they are.

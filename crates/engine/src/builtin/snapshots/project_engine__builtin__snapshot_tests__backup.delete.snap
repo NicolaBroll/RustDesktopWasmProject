@@ -9,6 +9,7 @@ expression: out
       "held_elsewhere": false,
       "id": "422a5fa26e4d50bee768d1c9a6910805bc6d81d7",
       "in_journal": true,
+      "in_operation": false,
       "kind": "discard",
       "ref": "refs/project/backup/discard-1",
       "stash_like": true,

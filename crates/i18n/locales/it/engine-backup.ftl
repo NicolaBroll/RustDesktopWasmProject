@@ -11,16 +11,20 @@ engine-backup-delete-confirm = elimina per sempre { $n ->
     [one] 1 backup
    *[other] { $n } backup
 } ({ $refs }); { $lost ->
-    [0] tutti i loro commit sono anche su un branch, un tag o un branch remoto
-    [one] 1 di essi tiene commit che non sono su nessun branch, tag o branch remoto: quando la garbage collection di git li rimuove sono persi
-   *[other] { $lost } di essi tengono commit che non sono su nessun branch, tag o branch remoto: quando la garbage collection di git li rimuove sono persi
+    [0] tutti i loro commit (e tag) sono anche su un branch, un tag o un branch remoto
+    [one] 1 di essi tiene commit (o messaggio e firma di un tag annotato) che non sono su nessun branch, tag o branch remoto: quando la garbage collection di git li rimuove sono persi
+   *[other] { $lost } di essi tengono commit (o messaggio e firma di un tag annotato) che non sono su nessun branch, tag o branch remoto: quando la garbage collection di git li rimuove sono persi
 }{ $kept ->
     [0] {""}
-   *[other] . { $kept } tenuti perché il giornale delle operazioni li nomina
-}
+   *[other] . { $kept } tenuti perché il giornale delle operazioni o l'operazione in corso li nomina
+}. Si controlla solo il giornale di questa sessione: l'annulla di un'altra finestra o di un altro programma su questo repository può averne ancora bisogno
 engine-backup-deleted-note = { $n ->
     [0] nessun backup eliminato
     [one] 1 backup eliminato
    *[other] { $n } backup eliminati
 }. I commit restano nel repository fino alla garbage collection di git, quindi per un po' i loro id funzionano ancora (per esempio con `branch.create`), ma non è garantito
 engine-backup-still-there = git ha dato i backup per eliminati, ma { $refs } ci sono ancora: rileggere l'elenco dei backup
+engine-backup-in-operation = { $refs }: l'operazione in corso (un rebase o un merge squash fermo su un conflitto) li nomina, il suo continua li registra per l'annulla: niente eliminato. Concluderla o interromperla prima
+engine-backup-expected-with-refs = `expected` va solo con `older_than_days`: con `refs` ogni backup ha già il suo id
+engine-backup-expected-required = con `older_than_days` e `"confirm": true` indicare anche `expected`: i backup elencati nella conferma (`{"{"}"ref", "id"{"}"}`, come li dà l'errore senza `confirm`)
+engine-backup-set-changed = i backup abbastanza vecchi non sono più quelli elencati nella conferma (ora { $n }): niente eliminato. Chiedere di nuovo senza `confirm`

@@ -68,14 +68,13 @@ pub struct BackupDeleteResult {
     pub backups_error: Option<String>,
 }
 
-/// The backups the operation in progress names: the records of a rebase (also of a pull with
-/// rebase) and of a squash merge the app started. Cherry-pick, revert and an ordinary merge
-/// keep no record: their backup is the branch itself, which has not moved while they stop.
+/// The backups an operation in progress names, in any worktree (the backup refs are shared by
+/// all of them): the records of a rebase (also of a pull with rebase) and of a squash merge the
+/// app started ([`crate::GitRead::operation_backups`]; an unreadable record is an error, so
+/// nothing is deleted). Cherry-pick, revert and an ordinary merge keep no record: their backup
+/// is the branch itself, which has not moved while they stop.
 fn operation_refs(repo: &dyn crate::GitBackend) -> Result<BTreeSet<String>, EngineError> {
-    let state = repo.operation_state()?;
-    let rebase = state.rebase.map(|r| r.backup);
-    let squash = state.squash.map(|r| r.backup);
-    Ok(rebase.into_iter().chain(squash).collect())
+    repo.operation_backups()
 }
 
 /// The backups with `in_journal` and `in_operation` filled in.

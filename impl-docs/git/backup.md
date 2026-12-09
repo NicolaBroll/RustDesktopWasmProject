@@ -61,7 +61,10 @@ namespace are left out (the app never writes one).
   session's** journal: the journal is in memory, per session, so a backup the undo of another
   window of the app (or of another MCP/CLI session) still needs is `in_journal: false` here and
   can be deleted from here; the confirmation says so.
-- `in_operation`: the operation in progress names it (`repo.operation()`): the `backup` of the
+- `in_operation`: an operation in progress in **any worktree** of the repository names it
+  (`GitRead::operation_backups`; `refs/project/backup/` is shared by all worktrees, so a
+  rebase stopped in a linked worktree protects its backup from a session on the main one and
+  vice versa): the `backup` of the
   `RebaseRecord` (`rebase-merge/project-rebase.json`: `rebase.start`, and `remote.pull` with
   rebase) and of the `SquashRecord` (`project-squash.json`: `merge.start` with `squash`) of an
   operation the app started that stopped on a conflict, a hook or a signature. The journal names
@@ -69,6 +72,13 @@ namespace are left out (the app never writes one).
   `engine-rebase-unexpected-result` sends the user to it. These are the only operation records
   with a backup: a stopped cherry-pick, revert, ordinary merge or pull with merge keeps no
   record, and their backup is the branch before, which does not move while they are stopped.
+  `CliBackend`: the records are read as files in the common git dir (main worktree) and in every
+  `<common>/worktrees/<id>/` (linked ones), not validated against the operation (a stale squash
+  record still counts: it only keeps a backup). A record that exists but cannot be read or parsed
+  makes `backup.list` and `backup.delete` fail with `NotAllowed` `engine-backup-record-unreadable`
+  naming the file: the backups it may name are unknown, so nothing is listed as deletable nor
+  deleted until the operation is finished or aborted (or the file removed). `MemoryBackend`: its
+  linked worktrees have no operation state, so only the repo's own operation counts.
 - `stash_like`: the commit has the shape `git stash create` gives (see `stash.apply {"rev"}`):
   the UI offers "Apply to the working tree…" for it. In practice: `stash`, the `redo` of a stash
   push, `discard` and `reset` without raw bytes. A `discard`/`reset` with raw bytes (files whose

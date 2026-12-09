@@ -308,6 +308,14 @@ pub trait GitRead {
     /// left out (the app never writes one, and `backup.delete` could not remove it safely).
     /// A read: no lock.
     fn backups(&self) -> Result<Vec<BackupInfo>, EngineError>;
+
+    /// The backup refs named by the operation in progress in **any** worktree of the repository
+    /// (`backup.list`'s `in_operation`): the `backup` of the [`RebaseRecord`] and of the
+    /// [`SquashRecord`] of every git dir (the common one and `<common>/worktrees/*`), because
+    /// `refs/project/backup/` is shared by all worktrees. A record present but unreadable or
+    /// not valid is an error (the caller then deletes nothing), never "no operation". A stale
+    /// record still counts: it only keeps a backup. A read: no lock.
+    fn operation_backups(&self) -> Result<std::collections::BTreeSet<String>, EngineError>;
 }
 
 /// Index and worktree: stage, unstage, commit, discard and their restores. Part of

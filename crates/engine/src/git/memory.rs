@@ -948,6 +948,15 @@ impl GitRead for MemoryBackend {
     fn backups(&self) -> Result<Vec<super::BackupInfo>, EngineError> {
         Ok(self.list_backups())
     }
+
+    /// Only the repo's own operation: the linked worktrees of the model have no operation
+    /// state of their own.
+    fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
+        let state = self.operation_info();
+        let rebase = state.rebase.map(|r| r.backup);
+        let squash = state.squash.map(|r| r.backup);
+        Ok(rebase.into_iter().chain(squash).collect())
+    }
 }
 
 impl GitIndex for MemoryBackend {

@@ -28,3 +28,4 @@ engine-backup-in-operation = { $refs }: l'operazione in corso (un rebase o un me
 engine-backup-expected-with-refs = `expected` va solo con `older_than_days`: con `refs` ogni backup ha già il suo id
 engine-backup-expected-required = con `older_than_days` e `"confirm": true` indicare anche `expected`: i backup elencati nella conferma (`{"{"}"ref", "id"{"}"}`, come li dà l'errore senza `confirm`)
 engine-backup-set-changed = i backup abbastanza vecchi non sono più quelli elencati nella conferma (ora { $n }): niente eliminato. Chiedere di nuovo senza `confirm`
+engine-backup-record-unreadable = il record di un'operazione in corso `{ $path }` non si può leggere ({ $error }): i backup che può nominare sono sconosciuti, quindi i backup non sono né elencati né eliminati. Concludere o interrompere quell'operazione (nel suo worktree), o rimuovere il file se lì non c'è nessuna operazione in corso

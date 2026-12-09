@@ -1325,6 +1325,8 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   UI sends back the list it showed), non-UTF-8 backup names skipped, an annotated tag's backup
   counted as lost (tag object held only by a tag on it), the confirmation says only this
   session's journal is checked; docs on gc pruning by object mtime. CLI and memory tests added.
+  Re-check: in-operation backups of linked worktrees too (records of every worktree, an
+  unreadable record fails list and delete).
 
 ### S69 — Files at a revision: browse, view, restore
 - [ ] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`

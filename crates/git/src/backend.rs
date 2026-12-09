@@ -1297,6 +1297,10 @@ impl GitRead for CliBackend {
     fn backups(&self) -> Result<Vec<project_engine::BackupInfo>, EngineError> {
         self.list_backups()
     }
+
+    fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
+        self.backups_of_operations()
+    }
 }
 
 impl GitIndex for CliBackend {

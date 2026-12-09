@@ -1154,3 +1154,76 @@ fn the_tag_object_of_an_annotated_tag_counts_as_lost() {
     let again = named(&list(&r, &mut s), annotated["ref"].as_str().unwrap());
     assert_eq!(again["held_elsewhere"], true, "{again}");
 }
+
+fn open_path(path: &str) -> (Registry, Session) {
+    let r = Registry::builtin();
+    let mut s = Session::new(Arc::new(Repo::opener()));
+    r.run("repo.open", &mut s, json!({ "path": path })).unwrap();
+    (r, s)
+}
+
+#[test]
+fn a_rebase_stopped_in_a_linked_worktree_keeps_its_backup_from_every_session() {
+    let repo = Repo::new();
+    let c1 = repo.commit_file("a.txt", "base\n", "base");
+    let c2 = repo.commit_file("a.txt", "one\n", "one");
+    let c3 = repo.commit_file("a.txt", "two\n", "two");
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked");
+    let linked = linked.to_str().unwrap();
+    let (r, mut s) = open(&repo);
+    run(
+        &r,
+        &mut s,
+        "worktree.add",
+        json!({ "path": linked, "new_branch": "wt", "start": "main" }),
+    );
+    // The rebase stops on a conflict in the linked worktree.
+    let (lr, mut ls) = open_path(linked);
+    let out = run(
+        &lr,
+        &mut ls,
+        "rebase.start",
+        json!({ "base": c1.to_string(), "steps": [
+            { "action": "pick", "commit": c3.to_string() },
+            { "action": "pick", "commit": c2.to_string() },
+        ] }),
+    );
+    assert_eq!(out["in_progress"], true, "{out}");
+    let admin = std::fs::read_dir(repo.path().join(".git/worktrees"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let record = format!(
+        ".git/worktrees/{}/rebase-merge/project-rebase.json",
+        admin.to_str().unwrap()
+    );
+    let (old, id) = age_the_record(&repo, &record);
+    // The session on the main worktree (no operation of its own) sees it as in use.
+    assert_eq!(
+        run(&r, &mut s, "repo.operation", json!({}))["operation"],
+        Value::Null
+    );
+    never_deleted_while_running(&r, &mut s, &repo, &old, &id);
+    // The session on the linked worktree too.
+    assert_eq!(named(&list(&lr, &mut ls), &old)["in_operation"], true);
+
+    // A record that cannot be parsed: nothing listed, nothing deleted, the file named.
+    let path = repo.path().join(&record);
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{ not json").unwrap();
+    let before = backup_refs(&repo);
+    let err = r.run("backup.list", &mut s, json!({})).unwrap_err();
+    assert!(err.to_string().contains("project-rebase.json"), "{err}");
+    assert_eq!(
+        key(r.run("backup.delete", &mut s, json!({ "older_than_days": 1 }))),
+        "engine-backup-record-unreadable"
+    );
+    assert_eq!(backup_refs(&repo), before);
+    std::fs::write(&path, saved).unwrap();
+    // Aborted in its worktree: an ordinary backup again.
+    run(&lr, &mut ls, "rebase.abort", json!({ "confirm": true }));
+    assert_eq!(named(&list(&r, &mut s), &old)["in_operation"], false);
+}

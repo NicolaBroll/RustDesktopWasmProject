@@ -19,9 +19,11 @@ use super::CliBackend;
 use crate::command::failure;
 use project_domain::Oid;
 use project_engine::{
-    BACKUP_PREFIX, BackupInfo, EngineError, is_backup_ref, sort_backups, stash_shaped,
+    BACKUP_PREFIX, BackupInfo, EngineError, REBASE_RECORD, RebaseRecord, SQUASH_RECORD,
+    SquashRecord, is_backup_ref, sort_backups, stash_shaped,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Ids per `rev-list` command line: 41 characters each, well below the 32767 of Windows.
 const IDS_PER_CALL: usize = 400;
@@ -217,6 +219,43 @@ impl CliBackend {
         Ok(list)
     }
 
+    /// [`GitRead::operation_backups`](project_engine::GitRead::operation_backups): the
+    /// rebase and squash records of the common git dir (the main worktree) and of every
+    /// `<common>/worktrees/<id>/` (the linked ones), read as files (no git call per worktree).
+    /// A record that exists but cannot be read or parsed is an error naming it.
+    pub(super) fn backups_of_operations(&self) -> Result<BTreeSet<String>, EngineError> {
+        let common = self.common_dir()?;
+        let mut dirs = vec![common.clone()];
+        match std::fs::read_dir(common.join("worktrees")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|e| unreadable(&common.join("worktrees"), &e))?;
+                    if entry.path().is_dir() {
+                        dirs.push(entry.path());
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(unreadable(&common.join("worktrees"), &e)),
+        }
+        let mut out = BTreeSet::new();
+        for dir in dirs {
+            let rebase = dir.join("rebase-merge").join(REBASE_RECORD);
+            if let Some(bytes) = read_record(&rebase)? {
+                let record =
+                    RebaseRecord::from_bytes(&bytes).ok_or_else(|| invalid_record(&rebase))?;
+                out.insert(record.backup);
+            }
+            let squash = dir.join(SQUASH_RECORD);
+            if let Some(bytes) = read_record(&squash)? {
+                let record =
+                    SquashRecord::from_bytes(&bytes).ok_or_else(|| invalid_record(&squash))?;
+                out.insert(record.backup);
+            }
+        }
+        Ok(out)
+    }
+
     /// [`GitRefs::delete_backups`](project_engine::GitRefs::delete_backups).
     pub(super) fn remove_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError> {
         if let Some((name, _)) = refs.iter().find(|(name, _)| !is_backup_ref(name)) {
@@ -284,4 +323,29 @@ impl CliBackend {
         }
         Err(failure(&args, &out))
     }
+}
+
+/// The bytes of the record at `path`, `None` if there is none.
+fn read_record(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(path, &e)),
+    }
+}
+
+fn unreadable(path: &Path, error: &std::io::Error) -> EngineError {
+    EngineError::NotAllowed(msg!(
+        "engine-backup-record-unreadable",
+        path = path.to_string_lossy(),
+        error = error.to_string()
+    ))
+}
+
+fn invalid_record(path: &Path) -> EngineError {
+    EngineError::NotAllowed(msg!(
+        "engine-backup-record-unreadable",
+        path = path.to_string_lossy(),
+        error = "not a valid record"
+    ))
 }

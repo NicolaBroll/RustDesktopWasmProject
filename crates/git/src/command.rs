@@ -284,6 +284,62 @@ impl Git {
         })
     }
 
+    /// Runs git and returns at most the first `limit` bytes of stdout (`git cat-file blob` of a
+    /// large file: the rest is never read nor held in memory). If stdout reaches `limit` git is
+    /// stopped and its exit code does not count; otherwise a non-zero exit code gives
+    /// [`EngineError::Git`] with the stderr text.
+    pub(crate) fn run_head(
+        &self,
+        dir: Option<&Path>,
+        args: &[&str],
+        limit: u64,
+    ) -> Result<Vec<u8>, EngineError> {
+        let not_found = |e: std::io::Error| {
+            EngineError::GitNotFound(msg!(
+                "engine-git-spawn",
+                program = self.program.to_string_lossy(),
+                error = e
+            ))
+        };
+        let mut child = self.command(dir, args, &[]).spawn().map_err(not_found)?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .expect("stdout was requested with `Stdio::piped`");
+        let mut stderr = child
+            .stderr
+            .take()
+            .expect("stderr was requested with `Stdio::piped`");
+        // stderr on its own thread, so a git that writes a lot there never blocks.
+        let errors = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        });
+        let mut head = Vec::new();
+        let read = (&mut stdout).take(limit).read_to_end(&mut head);
+        let cut = head.len() as u64 >= limit;
+        drop(stdout);
+        if cut {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(not_found)?;
+        let stderr = errors.join().unwrap_or_default();
+        if cut {
+            return Ok(head);
+        }
+        read.map_err(not_found)?;
+        if !status.success() {
+            let output = Output {
+                status,
+                stdout: Vec::new(),
+                stderr,
+            };
+            return Err(failure(args, &output));
+        }
+        Ok(head)
+    }
+
     /// Runs git and returns stdout; a non-zero exit code gives
     /// [`EngineError::Git`] with the stderr text.
     pub(crate) fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, EngineError> {

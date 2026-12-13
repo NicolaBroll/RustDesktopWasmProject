@@ -484,7 +484,12 @@ impl CliBackend {
 
     /// Writes `content` at `path` with git mode `mode` (a link for `0o120000`), creating the
     /// missing folders; fails if anything is already there.
-    fn recreate(&self, path: &RepoPath, mode: u32, content: &[u8]) -> std::io::Result<()> {
+    pub(super) fn recreate(
+        &self,
+        path: &RepoPath,
+        mode: u32,
+        content: &[u8],
+    ) -> std::io::Result<()> {
         let full = self.worktree_path(path);
         self.create_real_parents(path)?;
         if mode == LINK {

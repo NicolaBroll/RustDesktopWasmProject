@@ -67,6 +67,14 @@ There is no size limit: for large commits it is better to request one file at a 
 `file.log {"path", "rev"?, "skip"?, "limit"?, "follow"?}` lists the commits that change it, newest
 first, across renames unless `"follow": false` (`{"commits": [{"commit", "path", "old_path",
 "status"}], "has_more"}`).
+`repo.tree {"rev", "path"?}` lists one folder of a commit (the root without `path`), folders first:
+`{"rev", "path", "entries": [{"name", "path", "kind": "file" | "dir" | "symlink" | "submodule",
+"mode", "oid", "size"?}]}` (names that are not UTF-8 are byte arrays, like every path).
+`file.show {"rev", "path", "max_bytes"?}` returns a file as stored in that commit (no smudge or
+textconv filters, no Git LFS download), at most `max_bytes` (default 1 MiB, at most 16 MiB):
+`{"path", "rev", "mode", "oid", "size", "binary", "truncated", "text"?, "lossy"?,
+"lfs_pointer"?}`; `binary` means a NUL in the first 8000 bytes (git's own check) and has no `text`;
+`lossy: true` when the bytes are not UTF-8 (invalid bytes become U+FFFD in `text`).
 
 Writes (marked `[writes]` by `commands`): `index.stage {"paths"}` stages files
 (modifications, new files, deletions; for a rename the two paths) and `index.unstage {"paths"}`
@@ -133,6 +141,16 @@ saves the exact bytes and mode in `refs/project/backup/discard-...`; `edit.undo`
 the file still has the bytes written, `edit.redo` the other way round. Result: `{"path", "mode",
 "before", "after", "backup", "warnings", "status", "can_undo", "can_redo", "next_undo", "next_redo"}`
 (`before`/`after`: blobs with the bytes before and after).
+
+`file.restore {"path", "rev", "confirm"}` writes a file as it is in commit `rev` into the working
+tree only (the index does not change: stage it afterwards), with the checkout filters
+(`.gitattributes`, `core.autocrlf`). A path missing at `rev`, a folder, a submodule, an unmerged
+path, an operation in progress and a file flagged `--assume-unchanged`/`--skip-worktree` are
+refused. Without `"confirm": true` the error says whether local changes will be saved. If the
+file has local changes (or git would not write its exact bytes back) or is untracked/ignored, its
+exact bytes and mode are first saved in `refs/project/backup/discard-...` (no backup, no write).
+It does not go into the journal. Result: `{"path", "rev", "mode", "oid", "local": "absent" |
+"clean" | "modified" | "untracked", "backup", "warnings", "status"}`.
 
 `worktree.clean {"paths", "confirm"}` deletes untracked files (a directory means the untracked files
 under it, as `repo.status` lists them; ignored, tracked and conflicted files stay). A path with no

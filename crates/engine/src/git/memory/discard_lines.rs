@@ -15,14 +15,14 @@ use crate::{EngineError, GitRead, apply_patch};
 use project_domain::{Change, EntryKind, Oid, RepoPath, StatusEntry, TrackedInfo};
 
 impl MemoryBackend {
-    /// The backups saved by `worktree.discard_lines`, in order: ref name, path and blob with the
-    /// bytes before.
+    /// The backups saved by `worktree.discard_lines` and `file.restore`, in order: ref name,
+    /// path and blob with the bytes before.
     pub fn line_backups(&self) -> &[(String, RepoPath, Oid)] {
         &self.line_backups
     }
 
-    /// From now on the backup of `worktree.discard_lines` fails with `message` (nothing is
-    /// written).
+    /// From now on the backup of `worktree.discard_lines` and of `file.restore` fails with
+    /// `message` (nothing is written).
     pub fn fail_line_backups(&mut self, message: impl Into<String>) {
         self.line_backup_failure = Some(message.into());
     }
@@ -109,7 +109,7 @@ impl MemoryBackend {
 
     /// The worktree bytes of the tracked file `path`: those known, or the index version for a
     /// file without unstaged changes.
-    fn worktree_bytes(&self, path: &RepoPath) -> Option<Vec<u8>> {
+    pub(super) fn worktree_bytes(&self, path: &RepoPath) -> Option<Vec<u8>> {
         if let Some(bytes) = self.worktree.get(path) {
             return Some(bytes.clone());
         }
@@ -126,7 +126,7 @@ impl MemoryBackend {
 
     /// Writes `content` to the worktree file `path` (tracked, same mode) and recomputes its
     /// status entry: no unstaged change if it equals the index.
-    fn set_worktree_bytes(&mut self, path: &RepoPath, content: Vec<u8>) {
+    pub(super) fn set_worktree_bytes(&mut self, path: &RepoPath, content: Vec<u8>) {
         let (mut entry, info) = match self
             .entries
             .iter()

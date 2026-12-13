@@ -1,0 +1,14 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "binary": false,
+  "mode": 33188,
+  "oid": "140e7341639b6ae03ef280696fca7d09042284ab",
+  "path": "Cargo.toml",
+  "rev": "943ff9fc99de8f03f080aa269da8a4573c17d7d7",
+  "size": 108,
+  "text": "# Cargo.toml\n# last change: commit 9\n\n[package]\nname = \"project\"\nedition = \"2024\"\n# line added by: commit 9\n",
+  "truncated": false
+}

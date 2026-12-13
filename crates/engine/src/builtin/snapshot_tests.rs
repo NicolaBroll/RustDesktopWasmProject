@@ -337,6 +337,32 @@ fn commit_and_file_reads() {
 }
 
 #[test]
+fn files_at_a_revision() {
+    let (r, mut s) = sample();
+    snap(
+        &r,
+        &mut s,
+        "repo.tree",
+        "",
+        json!({ "rev": "HEAD", "path": "src" }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "file.show",
+        "",
+        json!({ "rev": "HEAD", "path": "Cargo.toml" }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "file.restore",
+        "",
+        json!({ "path": "src/lib.rs", "rev": "HEAD", "confirm": true }),
+    );
+}
+
+#[test]
 fn diffs() {
     let (r, mut s) = sample();
     snap(&r, &mut s, "diff.worktree", "", json!({}));

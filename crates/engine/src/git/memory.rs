@@ -23,6 +23,7 @@ mod stash;
 mod submodule;
 mod sync;
 mod tags;
+mod tree;
 mod worktree;
 mod write;
 
@@ -957,6 +958,26 @@ impl GitRead for MemoryBackend {
         let squash = state.squash.map(|r| r.backup);
         Ok(rebase.into_iter().chain(squash).collect())
     }
+
+    fn tree_entry(
+        &self,
+        rev: &Oid,
+        path: &RepoPath,
+    ) -> Result<Option<super::TreeEntry>, EngineError> {
+        self.memory_tree_entry(rev, path)
+    }
+
+    fn tree(
+        &self,
+        rev: &Oid,
+        path: Option<&RepoPath>,
+    ) -> Result<Vec<super::TreeEntry>, EngineError> {
+        self.memory_tree(rev, path)
+    }
+
+    fn blob_head(&self, oid: &Oid, max_bytes: u64) -> Result<Vec<u8>, EngineError> {
+        self.memory_blob_head(oid, max_bytes)
+    }
 }
 
 impl GitIndex for MemoryBackend {
@@ -1038,6 +1059,21 @@ impl GitIndex for MemoryBackend {
         request: &super::IgnoreRestore,
     ) -> Result<RestoreOutcome, EngineError> {
         self.restore_ignore_file(request)
+    }
+
+    fn restore_file_plan(
+        &self,
+        path: &RepoPath,
+        rev: &Oid,
+    ) -> Result<super::FileRestorePlan, EngineError> {
+        self.plan_restore_file(path, rev)
+    }
+
+    fn restore_file(
+        &mut self,
+        plan: &super::FileRestorePlan,
+    ) -> Result<super::FileRestoreOutcome, EngineError> {
+        self.restore_file_at(plan)
     }
 }
 

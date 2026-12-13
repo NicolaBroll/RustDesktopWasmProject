@@ -35,6 +35,9 @@ cargo run -p project-cli -- --repo . run --cmd 'diff.range={"from":"master","to"
 # file across renames ("follow":false: only under this name), paginated like repo.log
 cargo run -p project-cli -- --repo . run --cmd 'file.blame={"path":"README.md"}' --cmd 'file.blame={"path":"README.md","rev":"HEAD~3"}'
 cargo run -p project-cli -- --repo . run --cmd 'file.log={"path":"README.md","limit":5}' --cmd 'file.log={"path":"README.md","skip":5,"limit":5,"follow":false}'
+# the files of a commit, one folder per call (folders first), and one file as stored there (1 MiB by default)
+cargo run -p project-cli -- --repo . run --cmd 'repo.tree={"rev":"HEAD~3"}' --cmd 'repo.tree={"rev":"HEAD~3","path":"crates/engine"}'
+cargo run -p project-cli -- --repo . run --cmd 'file.show={"rev":"HEAD~3","path":"README.md","max_bytes":4096}'
 # they write to the repo's index (marked `[writes]` in `commands`, `writes` in MCP)
 cargo run -p project-cli -- --repo . run --cmd 'index.stage={"paths":["README.md"]}' --cmd 'index.unstage={"paths":["README.md"]}'
 # lines: numbers and `digest` come from the file's diff, then
@@ -50,6 +53,10 @@ cargo run -p project-cli -- --repo . run --cmd 'worktree.discard={"paths":["READ
 # discards only some unstaged lines (numbers and digest from diff.worktree); without "confirm" the error
 # says how many lines would be lost; the file's bytes go to refs/project/backup/discard-..., edit.undo puts them back
 cargo run -p project-cli -- --repo . run --cmd 'worktree.discard_lines={"path":"README.md","lines":[{"new":3},{"old":4}],"digest":"<from diff.worktree>","confirm":true}' --cmd edit.undo
+# writes a file as it was at a commit, worktree only (not in the journal): without "confirm" the error says
+# whether local changes will be saved; with local changes (or untracked) the bytes go to refs/project/backup/discard-...
+cargo run -p project-cli -- --repo . run --cmd 'file.restore={"path":"README.md","rev":"HEAD~3"}'
+cargo run -p project-cli -- --repo . run --cmd 'file.restore={"path":"README.md","rev":"HEAD~3","confirm":true}'
 # deletes untracked files (a folder = the untracked files under it): without "confirm" the error lists
 # them with their total size; the exact bytes go to refs/project/backup/clean-..., edit.undo recreates them
 cargo run -p project-cli -- --repo . run --cmd 'worktree.clean={"paths":["notes.txt","build"]}'

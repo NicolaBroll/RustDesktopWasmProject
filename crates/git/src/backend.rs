@@ -27,6 +27,7 @@ mod stash;
 mod submodule;
 mod sync;
 mod tag;
+mod tree;
 mod worktrees;
 
 use crate::GitVersion;
@@ -1301,6 +1302,26 @@ impl GitRead for CliBackend {
     fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
         self.backups_of_operations()
     }
+
+    fn tree_entry(
+        &self,
+        rev: &Oid,
+        path: &RepoPath,
+    ) -> Result<Option<project_engine::TreeEntry>, EngineError> {
+        self.tree_entry_at(rev, path)
+    }
+
+    fn tree(
+        &self,
+        rev: &Oid,
+        path: Option<&RepoPath>,
+    ) -> Result<Vec<project_engine::TreeEntry>, EngineError> {
+        self.tree_at_rev(rev, path)
+    }
+
+    fn blob_head(&self, oid: &Oid, max_bytes: u64) -> Result<Vec<u8>, EngineError> {
+        self.read_blob_head(oid, max_bytes)
+    }
 }
 
 impl GitIndex for CliBackend {
@@ -1455,6 +1476,21 @@ impl GitIndex for CliBackend {
         request: &project_engine::IgnoreRestore,
     ) -> Result<RestoreOutcome, EngineError> {
         self.restore_ignore_file(request)
+    }
+
+    fn restore_file_plan(
+        &self,
+        path: &RepoPath,
+        rev: &Oid,
+    ) -> Result<project_engine::FileRestorePlan, EngineError> {
+        self.plan_restore_file(path, rev)
+    }
+
+    fn restore_file(
+        &mut self,
+        plan: &project_engine::FileRestorePlan,
+    ) -> Result<project_engine::FileRestoreOutcome, EngineError> {
+        self.restore_file_from(plan)
     }
 
     fn apply_lines(&mut self, selection: &LineSelection) -> Result<Option<String>, EngineError> {

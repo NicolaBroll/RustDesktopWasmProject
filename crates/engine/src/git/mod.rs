@@ -39,6 +39,7 @@ mod search;
 mod stash;
 mod submodule;
 mod tag;
+mod tree;
 mod worktree;
 
 #[cfg(test)]
@@ -162,6 +163,12 @@ pub use submodule::{
     plan_update, refusal_message, submodule_state, update_refusal,
 };
 pub use tag::{TAGS_PREFIX, check_new_tag_name, check_tag_name, tag_ref};
+pub use tree::{
+    DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,
+    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_same_restore_plan, is_binary, is_lfs_pointer,
+    not_a_file, restore_confirm, restore_local_state, restore_source, restore_submodule_here,
+    sort_tree, tree_missing, tree_not_a_folder,
+};
 pub use worktree::{
     WORKTREE_BACKUP_KIND, WorktreeAdd, WorktreeAdded, WorktreeContents, WorktreeInfo,
     WorktreeRemove, WorktreeRemoved, WorktreeTarget, branch_in_worktree, check_worktree_path,
@@ -316,6 +323,20 @@ pub trait GitRead {
     /// not valid is an error (the caller then deletes nothing), never "no operation". A stale
     /// record still counts: it only keeps a backup. A read: no lock.
     fn operation_backups(&self) -> Result<std::collections::BTreeSet<String>, EngineError>;
+
+    /// The entry of `path` in the tree of commit `rev` (`git ls-tree --long`, not recursive:
+    /// a folder is one entry), `None` if there is nothing there. A read (`repo.tree`,
+    /// `file.show`, `file.restore`).
+    fn tree_entry(&self, rev: &Oid, path: &RepoPath) -> Result<Option<TreeEntry>, EngineError>;
+
+    /// The entries of the folder `path` (the root if `None`) in the tree of commit `rev`, one
+    /// level, in any order (the command sorts them with [`sort_tree`]). The caller has checked
+    /// with [`GitRead::tree_entry`] that `path` is a folder there. A read (`repo.tree`).
+    fn tree(&self, rev: &Oid, path: Option<&RepoPath>) -> Result<Vec<TreeEntry>, EngineError>;
+
+    /// The first `max_bytes` bytes of blob `oid` (all of it if smaller), as stored: no smudge
+    /// filter, no textconv, no Git LFS download. A read (`file.show`).
+    fn blob_head(&self, oid: &Oid, max_bytes: u64) -> Result<Vec<u8>, EngineError>;
 }
 
 /// Index and worktree: stage, unstage, commit, discard and their restores. Part of
@@ -506,6 +527,24 @@ pub trait GitIndex {
     /// bytes ([`IgnoreRestore::blobs`]), otherwise [`EngineError::UndoConflict`] and nothing
     /// changes.
     fn restore_ignore(&mut self, request: &IgnoreRestore) -> Result<RestoreOutcome, EngineError>;
+
+    /// What `file.restore` of `path` from commit `rev` would do now: the file at `rev`
+    /// ([`restore_source`]: missing, a folder or a submodule are refused) and the
+    /// [`LocalState`] of the worktree ([`restore_local_state`]: operation in progress, unmerged
+    /// path, submodule at the path are refused; `CliBackend` also refuses a path flagged
+    /// `--assume-unchanged`/`--skip-worktree` and anything that is not a real folder on the
+    /// way). Reads only.
+    fn restore_file_plan(&self, path: &RepoPath, rev: &Oid)
+    -> Result<FileRestorePlan, EngineError>;
+
+    /// Writes the file of `plan` as it is at `plan.rev` in the **worktree only** (`file.restore`,
+    /// checkout filters applied; the index is not touched). The plan is computed again first:
+    /// if it differs from `plan` (the confirmed one), [`EngineError::NotAllowed`] and nothing
+    /// changes. If [`LocalState::needs_backup`], the exact bytes and mode on disk are saved
+    /// first in a commit held by a new ref `refs/project/backup/discard-...`; if that fails, or
+    /// the file changes while it is saved, nothing is written. A failure after the backup names
+    /// it.
+    fn restore_file(&mut self, plan: &FileRestorePlan) -> Result<FileRestoreOutcome, EngineError>;
 }
 
 /// Refs and journal: branches, tags, checkout, reset, and the ref restores of undo/redo. Part

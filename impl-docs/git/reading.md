@@ -420,3 +420,67 @@ letter, the path when it differs from the file shown and "renamed from X"/"copie
 more" asks for the next page with `skip`; a click opens `diff.commit` with the entry's `id` and
 `path` in the diff view beside the list. Errors of the engine (`InvalidParams`, `NotAllowed` for a
 binary file) are shown in the view with "Retry".
+
+## Files at a revision (S69)
+
+Types and checks shared by the backends in `crates/engine/src/git/tree.rs`; commands in
+`crates/engine/src/builtin/tree.rs`; `CliBackend` in `crates/git/src/backend/tree.rs`;
+`MemoryBackend` in `crates/engine/src/git/memory/tree.rs`. `repo.tree` and `file.show` are reads
+(`Access::Read`, run on a `Session::reader` beside a write: no lock, nothing written).
+`file.restore`, the write that goes with them, is in [discard.md](discard.md) ("Restoring a file
+from a revision").
+
+### `repo.tree`
+
+Parameters: `{"rev", "path"?}`. `rev` is any rev that leads to a commit (`UnknownRev` otherwise,
+also for a tree or a blob); `path` a folder at `rev` (`RepoPath`, string or bytes), the root
+without it. One level per call (the UI opens folders lazily). Result:
+
+```json
+{"rev": oid, "path": path | null,
+ "entries": [{"name", "path", "kind": "file" | "dir" | "symlink" | "submodule",
+              "mode", "oid", "size"?}]}
+```
+
+Folders first, then the rest, each group by name byte by byte (`sort_tree`). `name` is the last
+component, `path` from the root; both are bytes (a string if UTF-8, otherwise a byte array: never
+lossy, so they can be passed back to `repo.tree`, `file.show`, `file.restore`). `mode` is the
+number (`0o100644` = 33188, `0o100755`, `0o120000` link, `0o040000` folder, `0o160000`
+submodule); `size` (bytes of the blob; for a link the length of its target) only for files and
+links. Errors (`InvalidParams`): `path` missing at `rev` (`engine-file-missing-at`), not a folder
+there, a submodule included (`engine-file-not-a-folder`), an invalid path (`engine-path-*`).
+
+`CliBackend`: the entry of `path` with `git --literal-pathspecs ls-tree -z --long --full-tree
+--end-of-options <oid> -- <path>` (not recursive: a folder is one `tree` entry), then the folder's
+entries with the same command and `<path>/`; the root without `--` and path (with
+`--literal-pathspecs`, `ls-tree <oid> --` followed by nothing lists nothing). `--literal-pathspecs`:
+a `*` or `?` in a name is literal. `MemoryBackend`: its trees are flat, a folder is any prefix
+`<path>/` of a file (fake folder ids).
+
+### `file.show`
+
+Parameters: `{"rev", "path", "max_bytes"?}`. A file or a link at `rev` (a folder or a submodule →
+`InvalidParams` `engine-file-not-a-file`, missing → `engine-file-missing-at`). `max_bytes` defaults to
+1 MiB (`DEFAULT_SHOW_BYTES`) and is at most 16 MiB (`MAX_SHOW_BYTES`, more → `InvalidParams`
+`engine-file-show-too-large`; 0 is allowed: an empty `text`, `truncated` if the file is not
+empty). Result (`FileContent`):
+
+```json
+{"path", "rev": oid, "mode", "oid", "size", "binary": bool, "truncated": bool,
+ "text"?: string, "lossy"?: true, "lfs_pointer"?: true}
+```
+
+- **As stored.** The blob's bytes (`git cat-file blob <oid>`): no smudge filter, no `textconv`, no
+  line-ending conversion, no Git LFS download (an LFS file shows its pointer). A link's `text` is
+  its target.
+- **`size`** is the whole blob; **`truncated`** when it is larger than `max_bytes`: only the first
+  `max_bytes` bytes are read from git (`Git::run_head`: git is stopped there, the rest is never in
+  memory).
+- **Binary**: a NUL byte in the first 8000 bytes, git's own `buffer_is_binary` (the check `git diff`
+  and `file.blame` use; `.gitattributes` `binary`/`-diff` are not read, they are attributes of the
+  worktree, not of the commit). A binary file has no `text`.
+- **Not UTF-8**: `text` is the lossy conversion (invalid bytes become U+FFFD) and `lossy: true`;
+  absent when the text is exact. A truncated file that ends in the middle of a UTF-8 character
+  drops those last bytes instead (not `lossy`).
+- **`lfs_pointer: true`** when the (whole, at most 1024 bytes) content is a Git LFS pointer
+  (`version https://git-lfs.github.com/spec/v1`, `oid sha256:`, `size` lines).

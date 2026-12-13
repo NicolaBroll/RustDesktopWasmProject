@@ -280,25 +280,92 @@ pub struct FileRestoreOutcome {
     pub warnings: Vec<Message>,
 }
 
-/// `file.restore` never writes inside a `.git` folder: a component `.git` in any case, also
-/// with trailing dots or spaces (which Windows drops) or as the short name `git~1`, as git's
-/// own `verify_path` refuses when it checks out a tree. A crafted commit could otherwise
-/// overwrite the repository's configuration or hooks.
+/// `file.restore` writes with the file system itself (not through `git restore`, which has
+/// git's own `verify_path` checks), with a path that comes from a tree a crafted commit may
+/// hold. Refused, on every platform (a repository is shared between systems):
+///
+/// - a component that is a `.git` folder under NTFS or HFS+ rules (`is_ntfs_dotgit`,
+///   `is_hfs_dotgit`, ports of git's checks of the same names): `.git` in any case, with
+///   trailing dots or spaces, as the 8.3 short name `git~1`, followed by `:` (an NTFS stream,
+///   `.git::$INDEX_ALLOCATION`), or with Unicode code points HFS+ ignores (`.g\u{200C}it`);
+///   a crafted commit could otherwise overwrite the repository's configuration or hooks;
+/// - a component with a backslash or a control character (U+0000 to U+001F, U+007F): on
+///   Windows `\` separates folders (`..\..\x` would leave the repository);
+/// - on Windows also a `:` (a drive, `C:\x`, or an alternate data stream). Elsewhere `:` is
+///   an ordinary character in a file name.
+///
+/// The `CliBackend` also checks that the path joined to the worktree has only normal
+/// components (no root, drive prefix or `..`).
 pub fn check_restore_path(path: &RepoPath) -> Result<(), EngineError> {
-    let inside_git = path.as_bytes().split(|&b| b == b'/').any(|component| {
-        let end = component
-            .iter()
-            .rposition(|&b| b != b'.' && b != b' ')
-            .map_or(0, |i| i + 1);
-        let name = &component[..end];
-        name.eq_ignore_ascii_case(b".git") || name.eq_ignore_ascii_case(b"git~1")
-    });
-    if !inside_git {
+    let components = || path.as_bytes().split(|&b| b == b'/');
+    let reason = if components().any(|c| is_ntfs_dotgit(c) || is_hfs_dotgit(c)) {
+        msg!("engine-file-restore-git-dir", path = path)
+    } else if components()
+        .flatten()
+        .any(|&b| b == b'\\' || b < 0x20 || b == 0x7f || (cfg!(windows) && b == b':'))
+    {
+        msg!("engine-file-restore-bad-name", path = path)
+    } else {
         return Ok(());
-    }
+    };
     Err(EngineError::InvalidParams {
         id: "file.restore",
-        reason: msg!("engine-file-restore-git-dir", path = path),
+        reason,
+    })
+}
+
+/// git's `is_ntfs_dotgit` (`path.c`) on one component: `.git` or `git~1` in any case, followed
+/// only by dots and spaces, or by `:` or a separator (`/`, `\`) and anything.
+pub fn is_ntfs_dotgit(name: &[u8]) -> bool {
+    let rest = if let Some(rest) = name.strip_prefix(b".") {
+        match rest.get(..3) {
+            Some(g) if g.eq_ignore_ascii_case(b"git") => &rest[3..],
+            _ => return false,
+        }
+    } else {
+        match name.get(..5) {
+            Some(g) if g[..3].eq_ignore_ascii_case(b"git") && &g[3..] == b"~1" => &name[5..],
+            _ => return false,
+        }
+    };
+    for &c in rest {
+        match c {
+            b'/' | b'\\' | b':' => return true,
+            b'.' | b' ' => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// git's `is_hfs_dotgit` (`utf8.c`) on one component: `.git` in any case once the code points
+/// HFS+ ignores are dropped (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F, U+FEFF).
+/// Invalid UTF-8 ends the name, as in git.
+pub fn is_hfs_dotgit(name: &[u8]) -> bool {
+    let mut chars = hfs_chars(name);
+    if chars.next() != Some('.') {
+        return false;
+    }
+    for wanted in ['g', 'i', 't'] {
+        match chars.next() {
+            Some(c) if c.is_ascii() && c.to_ascii_lowercase() == wanted => {}
+            _ => return false,
+        }
+    }
+    matches!(chars.next(), None | Some('/'))
+}
+
+/// The characters of `name` without those HFS+ ignores; stops at the first invalid UTF-8.
+fn hfs_chars(name: &[u8]) -> impl Iterator<Item = char> + '_ {
+    let valid = match std::str::from_utf8(name) {
+        Ok(text) => text,
+        Err(e) => std::str::from_utf8(&name[..e.valid_up_to()]).unwrap_or_default(),
+    };
+    valid.chars().filter(|c| {
+        !matches!(
+            u32::from(*c),
+            0x200c..=0x200f | 0x202a..=0x202e | 0x206a..=0x206f | 0xfeff
+        )
     })
 }
 
@@ -413,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn git_folders_are_refused() {
+    fn git_folders_and_foreign_separators_are_refused() {
         for bad in [
             ".git",
             ".git/config",
@@ -421,12 +488,41 @@ mod tests {
             ".git./x",
             ".git ./x",
             "GIT~1/config",
+            "git~1. /x",
+            ".git::$INDEX_ALLOCATION/config",
+            ".git:stream",
+            ".g\u{200c}it/config",
+            "\u{feff}.GIT/hooks/pre-commit",
+            ".git\u{206f}",
+            "..\\..\\AppData\\x.bat",
+            "a\\b",
+            "tab\there",
+            "nl\nx",
+            "del\u{7f}",
         ] {
-            assert!(check_restore_path(&bad.into()).is_err(), "{bad}");
+            assert!(check_restore_path(&bad.into()).is_err(), "{bad:?}");
         }
-        for good in [".gitignore", "a/.github/x", "git/x", ".git-x", "x.git"] {
+        for good in [
+            ".gitignore",
+            "a/.github/x",
+            "git/x",
+            ".git-x",
+            "x.git",
+            "git~2/x",
+            ".gitx",
+            "caf\u{e9}.txt",
+        ] {
             assert!(check_restore_path(&good.into()).is_ok(), "{good}");
         }
+        // `:` is a file name character outside Windows.
+        assert_eq!(check_restore_path(&"a:b".into()).is_ok(), !cfg!(windows));
+        assert_eq!(check_restore_path(&"C:".into()).is_ok(), !cfg!(windows));
+        // Invalid UTF-8 ends the name for HFS+, as in git.
+        assert!(is_hfs_dotgit(b".git\xff"));
+        assert!(!is_hfs_dotgit(b".gi\xfft"));
+        assert!(is_ntfs_dotgit(b"GiT~1"));
+        assert!(!is_ntfs_dotgit(b".gitx"));
+        assert!(!is_ntfs_dotgit(b"git"));
     }
 
     #[test]

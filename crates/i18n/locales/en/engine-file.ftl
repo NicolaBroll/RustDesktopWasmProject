@@ -25,3 +25,4 @@ engine-file-restore-not-as-expected = after the restore `{ $path }` is not what 
 engine-file-restore-index-moved = the index entry of `{ $path }` changed during the restore (another git process?)
 engine-file-restore-write-failed = `{ $path }` cannot be written ({ $error }): the file is as it was
 engine-file-restore-git-dir = `{ $path }` is inside a `.git` folder: git never writes there from a commit, nothing written
+engine-file-restore-bad-name = `{ $path }` has a backslash, a control character or (on Windows) a `:` in a name: written as it is it could land outside the repository, nothing written

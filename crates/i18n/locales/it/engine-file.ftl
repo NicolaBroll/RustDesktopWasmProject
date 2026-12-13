@@ -25,3 +25,4 @@ engine-file-restore-not-as-expected = dopo il ripristino `{ $path }` non è quel
 engine-file-restore-index-moved = la voce dell'indice di `{ $path }` è cambiata durante il ripristino (un altro processo git?)
 engine-file-restore-write-failed = `{ $path }` non si scrive ({ $error }): il file è com'era
 engine-file-restore-git-dir = `{ $path }` è dentro una cartella `.git`: git non ci scrive mai da un commit, niente scritto
+engine-file-restore-bad-name = `{ $path }` ha una barra rovesciata, un carattere di controllo o (su Windows) un `:` in un nome: scritto così potrebbe finire fuori dal repository, niente scritto

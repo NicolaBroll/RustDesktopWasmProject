@@ -743,32 +743,14 @@ fn index_lock_is_refused_before_the_backup() {
 fn paths_inside_git_are_refused() {
     let repo = Repo::new();
     repo.commit_file("f.txt", "one\n", "first");
-    let input = "[core]\n\thooksPath = /tmp/evil\n";
-    let mut child = std::process::Command::new("git")
-        .args(["-C", repo.path_str(), "hash-object", "-w", "--stdin"])
-        .envs(common::GIT_ENV.iter().copied())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(child.stdin.as_mut().unwrap(), input.as_bytes()).unwrap();
-    let blob = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-    let mktree = |entries: String| {
-        let mut child = std::process::Command::new("git")
-            .args(["-C", repo.path_str(), "mktree"])
-            .envs(common::GIT_ENV.iter().copied())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(child.stdin.as_mut().unwrap(), entries.as_bytes()).unwrap();
-        String::from_utf8(child.wait_with_output().unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    let inner = mktree(format!("100644 blob {}\tconfig\n", blob.trim()));
-    let root = mktree(format!("040000 tree {inner}\t.git\n"));
+    let blob = git_stdin(
+        &repo,
+        &["hash-object", "-w", "--stdin"],
+        "[core]\n\thooksPath = /tmp/evil\n",
+    );
+    let mktree = |entries: String| git_stdin(&repo, &["mktree", "-z"], &entries);
+    let inner = mktree(format!("100644 blob {blob}\tconfig\0"));
+    let root = mktree(format!("040000 tree {inner}\t.git\0"));
     let commit = repo.git(&["commit-tree", "-m", "evil", &root]);
     let config = bytes(&repo, ".git/config");
     let (r, mut s) = open(&repo);
@@ -895,4 +877,136 @@ fn a_large_file_at_the_path() {
     let size = repo.git(&["cat-file", "-s", &format!("{backup}:big.bin")]);
     assert_eq!(size, (64u64 << 20).to_string());
     assert_eq!(bytes(&repo, "big.bin"), b"small\n");
+}
+
+/// What `git <args>` prints, `input` on its stdin, trimmed.
+fn git_stdin(repo: &Repo, args: &[&str], input: &str) -> String {
+    let mut child = std::process::Command::new("git")
+        .args(["-C", repo.path_str()])
+        .args(args)
+        .envs(common::GIT_ENV.iter().copied())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Names a commit made elsewhere may hold that, written with the file system, would leave the
+/// repository on Windows or land in `.git` on NTFS or HFS+: refused before the plan, the
+/// confirmation and the backup, on every platform; nothing written.
+#[test]
+fn names_unsafe_on_some_system_are_refused() {
+    let repo = Repo::new();
+    repo.commit_file("f.txt", "one\n", "first");
+    let blob = git_stdin(&repo, &["hash-object", "-w", "--stdin"], "evil\n");
+    let mktree = |entries: String| git_stdin(&repo, &["mktree", "-z"], &entries);
+    let inner = mktree(format!("100644 blob {blob}\tconfig\0"));
+    let git_dirs = [
+        ".git::$INDEX_ALLOCATION",
+        ".g\u{200c}it",
+        "\u{feff}.GIT",
+        "GIT~1",
+        ".git. ",
+    ];
+    let bad_names = [
+        "..\\..\\AppData\\x.bat",
+        "C:\\x.bat",
+        "a\\b",
+        "tab\there",
+        "line\nbreak",
+    ];
+    let mut entries = String::new();
+    for dir in git_dirs {
+        entries.push_str(&format!("040000 tree {inner}\t{dir}\0"));
+    }
+    for name in bad_names {
+        entries.push_str(&format!("100644 blob {blob}\t{name}\0"));
+    }
+    entries.push_str(&format!("100644 blob {blob}\ta:b\0"));
+    let commit = repo.git(&["commit-tree", "-m", "evil", &mktree(entries)]);
+    let config = bytes(&repo, ".git/config");
+    let before = repo.git(&["status", "--porcelain", "--ignored", "-uall"]);
+    let (r, mut s) = open(&repo);
+    let cases = git_dirs
+        .iter()
+        .map(|d| (format!("{d}/config"), "engine-file-restore-git-dir"))
+        .chain(
+            bad_names
+                .iter()
+                .map(|n| (n.to_string(), "engine-file-restore-bad-name")),
+        );
+    for (path, key) in cases {
+        for confirm in [false, true] {
+            assert_eq!(
+                invalid_key(r.run(
+                    "file.restore",
+                    &mut s,
+                    json!({ "path": path, "rev": commit, "confirm": confirm })
+                )),
+                key,
+                "{path:?}"
+            );
+        }
+    }
+    assert_eq!(bytes(&repo, ".git/config"), config);
+    assert_eq!(backups(&repo), "");
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--ignored", "-uall"]),
+        before
+    );
+    // On Windows `:` is refused too (a drive or a stream); elsewhere it is a name character.
+    let colon = r.run(
+        "file.restore",
+        &mut s,
+        json!({ "path": "a:b", "rev": commit, "confirm": true }),
+    );
+    if cfg!(windows) {
+        assert_eq!(invalid_key(colon), "engine-file-restore-bad-name");
+    } else {
+        colon.unwrap();
+        assert_eq!(bytes(&repo, "a:b"), b"evil\n");
+    }
+}
+
+/// The file changes while the (slow) smudge filter runs: the check after the temporary file is
+/// written, right before the rename, refuses; the edit is kept, the temporary file removed, the
+/// error names the backup.
+#[cfg(unix)]
+#[test]
+fn a_save_during_the_write_is_not_overwritten() {
+    let repo = Repo::new();
+    repo.commit_file(".gitattributes", "*.up filter=edit\n", "attributes");
+    repo.write("f.up", "old\n");
+    repo.stage(&["f.up"]);
+    repo.commit("f");
+    repo.git(&["rm", "--quiet", "--cached", "f.up"]);
+    repo.commit("untrack");
+    repo.write("f.up", "mine\n");
+    // The filter runs in the worktree: it "saves" the file, then emits the content.
+    repo.git(&[
+        "config",
+        "filter.edit.smudge",
+        "printf 'saved\\n' >> f.up; cat",
+    ]);
+    let (r, mut s) = open(&repo);
+    let err = restore(&r, &mut s, "f.up", "HEAD~1").unwrap_err();
+    let text = err.to_string();
+    let backup = backups(&repo);
+    assert!(
+        backup.starts_with("refs/project/backup/discard-"),
+        "{backup}"
+    );
+    assert!(text.contains(&backup), "{text}");
+    assert!(text.contains("changed"), "{text}");
+    assert_eq!(repo.git(&["show", &format!("{backup}:f.up")]), "mine");
+    assert_eq!(bytes(&repo, "f.up"), b"mine\nsaved\n");
+    let names: Vec<String> = std::fs::read_dir(repo.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
 }

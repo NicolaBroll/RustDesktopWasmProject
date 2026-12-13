@@ -266,12 +266,30 @@ Choices:
   `engine-file-not-a-file`). A path absent at `rev` is refused rather than deleted: deleting is
   `worktree.discard`/`worktree.clean`, with their own backups. A **link** is restored as a link
   (with `core.symlinks=false` as a file with the target, as git does).
-- **Never inside `.git`.** A path with a component `.git` in any case, also followed by dots or
-  spaces (which Windows drops) or as the short name `git~1`, is refused first, before the commit
-  is even read (`InvalidParams` `engine-file-restore-git-dir`; `check_restore_path`, the rule of
-  git's own `verify_path`): a crafted commit with `.git/config` or `.git/hooks/...` in its tree
-  must not overwrite the repository's configuration or hooks. `repo.tree` and `file.show` still
-  show such entries (they only read).
+- **Never inside `.git`, never outside the repository, on any system.** The file is written with
+  the file system itself, not by `git restore` with git's own `verify_path`, so the command applies
+  git's rules first, before the commit is even read (`check_restore_path`), on every platform (a
+  repository is shared between systems and a crafted commit can be made anywhere):
+  - a component that is `.git` as NTFS or HFS+ read it, ports of git's `is_ntfs_dotgit` and
+    `is_hfs_dotgit`: `.git` in any case, followed by dots or spaces (which Windows drops), the
+    8.3 short name `git~1`, followed by `:` (an NTFS stream, `.git::$INDEX_ALLOCATION`), or with
+    Unicode code points HFS+ ignores (U+200C–U+200F, U+202A–U+202E, U+206A–U+206F, U+FEFF:
+    `.g\u{200C}it`) → `InvalidParams` `engine-file-restore-git-dir`: a crafted commit with
+    `.git/config` or `.git/hooks/...` in its tree must not overwrite the repository's
+    configuration or hooks;
+  - a component with a backslash or a control character (U+0000–U+001F, U+007F), and on Windows a
+    `:` (a drive, `C:\x`, or a stream) → `engine-file-restore-bad-name`: on Windows `\` separates
+    folders, so a name `..\..\AppData\...` committed on Linux would be written outside the
+    repository. Elsewhere `:` is an ordinary character in a file name, as git treats it;
+  - the `CliBackend` checks again (also `check_restore_path`) and, as defense in depth, that the
+    path joined to the worktree has only normal components (no root, drive prefix, `.` or `..`)
+    as the platform reads it.
+
+  `repo.tree` and `file.show` still show such entries (they only read). The other writes do not
+  take paths from a tree at a rev: `worktree.discard`, `worktree.discard_lines` and
+  `conflict.resolve` write paths that are in the index (git checked them with `verify_path` when
+  they entered it) and through `git restore`/`checkout-index`, `worktree.clean` deletes paths
+  read from disk, and its undo recreates them from its own backup of those same paths.
 - **Refused in the worktree** (nothing written, all before the confirmation): `index.lock` held by
   another git process (`IndexLocked`, checked before any backup, so no stray backup ref); an
   operation in progress (merge, rebase, cherry-pick, revert, bisect, am;
@@ -328,28 +346,39 @@ Choices:
   `0777`/`0666` minus the umask by the mode at `rev`, as git's checkout), synced, then renamed over
   the path (a link: created at the temporary name, then renamed). Missing folders are created, each
   checked to be a real folder. Whoever looks sees the old file or the new one: if the app dies at any
-  point the path still holds one of the two (at worst a stray `.project-*.tmp` remains, untracked),
-  and the old bytes are in the backup ref anyway. `git restore` is not used: it skips a file whose
+  point the path still holds one of the two, and the old bytes are in the backup ref anyway. At
+  worst a stray `.project-<pid>-<nanoseconds>.tmp` remains next to the file: untracked and not
+  ignored (stage-all would add it, the status shows it), it can be deleted. The name is the one of
+  every atomic write of the project (`.gitignore`, `info/exclude` and conflict resolution use it
+  too); none of them adds it to `info/exclude`, which would change a file of the user for a case
+  that only follows a crash. `git restore` is not used: it skips a file whose
   index entry is up to date and has the id it would write even when the bytes on disk differ, so it
   would have needed the file deleted first, leaving a window in which a killed process loses the
   file until the user recovers it from Backups….
+- **What a checkout does not keep, the restore does not either.** The new file is a new inode with
+  the permissions above: setuid/setgid bits, extended attributes, ACLs and hard links of the old
+  file are not carried over (as with `git checkout`/`git restore`); the backup holds only bytes and
+  git mode.
 - **Not in the journal.** No ref moves (§7 journals ref moves and the worktree changes whose undo
   can be checked); the old content is in the backup ref (and for `clean` in HEAD). An undo would
   have to compare the whole file against what was written, as `worktree.discard_lines` does, for a
   write the user can repeat from the backup list; this keeps the command simple. `edit.undo` after
   it undoes the previous journaled operation, which checks the worktree as usual.
 
-The `CliBackend`, in this order: the path check; the entry at `rev` (`ls-tree --long`);
+The `CliBackend`, in this order: the path checks; the entry at `rev` (`ls-tree --long`);
 `index.lock`; status without fsmonitor; index (`ls-files -v -s`: gitlinks, flags); directory check
 (`check_real_dirs`); `lstat` of the path; `LocalState` (as above) and comparison of the two plans;
-backup; **last check**: the directories again and the file still the one saved (same kind and size,
-and its bytes hash to the backup blob; `clean` still clean, `absent` still absent; otherwise
-`engine-file-restore-moved`, nothing written, the backup ref stays); the atomic write (a failure
-removes the temporary file, leaves the file as it was, `engine-file-restore-write-failed`, and names
-the backup, `engine-file-restore-backup-saved`). Afterwards the path is read again (`lstat`): if it
-does not have the kind and size written, or the index entry changed, a warning in `warnings`. Only
-the instant between the last check and the rename remains, in which an editor saving the file would
-lose that save (the backup has the bytes checked just before).
+backup; **check**: the directories again and the file still the one saved (same kind and size, and
+its bytes hash to the backup blob; `clean` still clean, `absent` still absent; otherwise
+`engine-file-restore-moved`, nothing written, the backup ref stays); the temporary file written;
+**the same check again**, right before the rename (a smudge filter or Git LFS can take minutes: an
+editor saving the file meanwhile would otherwise lose a save that is in no backup; if it changed the
+temporary file is removed, nothing is written, `engine-file-restore-moved` names the backup); the
+rename (a failure removes the temporary file, leaves the file as it was,
+`engine-file-restore-write-failed`, and names the backup, `engine-file-restore-backup-saved`).
+Afterwards the path is read again (`lstat`): if it does not have the kind and size written, or the
+index entry changed, a warning in `warnings`. Only the instant between that last check (a hash of
+the file) and the rename remains, in which an editor saving the file would lose that save.
 
 Result: `{"path", "rev", "mode", "oid", "local", "backup": string | null, "warnings", "status",
 "status_error"?}` (`mode`/`oid`: the entry written, as at `rev`).

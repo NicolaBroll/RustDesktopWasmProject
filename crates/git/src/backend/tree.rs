@@ -13,7 +13,10 @@
 //!
 //! `file.restore`, in this order, and nothing is written if a step fails:
 //!
-//! 1. the entry at `rev` ([`restore_source`]); `index.lock` → [`EngineError::IndexLocked`]
+//! 1. the path: [`check_restore_path`] (no `.git` folder in its NTFS or HFS+ forms, no `\\`,
+//!    control character or, on Windows, `:`) and, joined to the worktree, only normal
+//!    components (no root, drive prefix or `..`): the write goes through `std::fs`, not through
+//!    git's own path checks; the entry at `rev` ([`restore_source`]); `index.lock` → [`EngineError::IndexLocked`]
 //!    (another git process is at work); status without fsmonitor; the index (`ls-files -v -s`):
 //!    a gitlink at the path or above it, or a path flagged `--assume-unchanged` /
 //!    `--skip-worktree` (git does not look at the worktree, sparse checkout) → refused; every
@@ -34,9 +37,11 @@
 //!    mode (a link: its target, `120000`) in a commit with only the file (temporary index, fixed
 //!    identity, never signed), held by a new ref `refs/project/backup/discard-...`; verified
 //!    with `ls-tree`;
-//! 4. last check: the folders again, and the file on disk still the one saved (same kind and
+//! 4. check: the folders again, and the file on disk still the one saved (same kind and
 //!    size, and its bytes hash to the backup blob; for `clean` still clean, for `absent` still
-//!    absent), otherwise refused (the backup ref stays, harmless);
+//!    absent), otherwise refused (the backup ref stays, harmless); repeated in step 5 after the
+//!    temporary file is written and right before the rename (a filter can take minutes: an
+//!    editor save meanwhile is not overwritten, the temporary file is removed);
 //! 5. the **atomic write**: the bytes git checks out for the blob at that path (`cat-file
 //!    --filters --path=<path> <blob>`, the same conversion `git restore` applies: smudge and
 //!    process filters, `text`/`eol`/`core.autocrlf`, `ident`, `working-tree-encoding`) are
@@ -45,7 +50,8 @@
 //!    path; a link is created as a link at the temporary name (with `core.symlinks=false` a file
 //!    with the target) and renamed. Missing folders are created (each checked to be a real
 //!    folder). Whoever looks sees the old file or the new one, never none: if the process dies
-//!    only a stray `.project-*.tmp` may remain. A failure removes the temporary file and names
+//!    only a stray `.project-*.tmp` may remain (untracked, not ignored: the same name as the
+//!    other atomic writes of the project). A failure removes the temporary file and names
 //!    the backup. `git restore` itself is not used: it skips a file whose index entry is up to
 //!    date with the id it would write even when the bytes on disk differ (a `clean` filter that
 //!    does not round-trip), which would have required deleting the file first;
@@ -56,10 +62,11 @@ use super::CliBackend;
 use crate::command::os_from_bytes;
 use project_domain::{Oid, RepoPath};
 use project_engine::{
-    EngineError, FileRestoreOutcome, FileRestorePlan, Message, TreeEntry, check_same_restore_plan,
-    restore_local_state, restore_source, restore_submodule_here,
+    EngineError, FileRestoreOutcome, FileRestorePlan, Message, TreeEntry, check_restore_path,
+    check_same_restore_plan, restore_local_state, restore_source, restore_submodule_here,
 };
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
 const LINK: u32 = 0o120000;
 const GITLINK: u32 = 0o160000;
@@ -382,6 +389,8 @@ impl CliBackend {
 
     /// Steps 1 and 2 of the module documentation.
     fn restore_seen(&self, path: &RepoPath, rev: &Oid) -> Result<Seen, EngineError> {
+        check_restore_path(path)?;
+        check_inside_workdir(path)?;
         let source = restore_source(path, rev, self.tree_entry_at(rev, path)?)?;
         self.check_index_unlocked()?;
         let status = self.status_for_write()?;
@@ -478,31 +487,46 @@ impl CliBackend {
         };
         let moved = || EngineError::NotAllowed(msg!("engine-file-restore-moved", path = path));
 
-        // Last check before writing: what is on disk is still what was saved (or still clean,
-        // or still absent).
-        self.check_real_dirs(std::slice::from_ref(path))
-            .map_err(with_backup)?;
-        let now = self
-            .disk_entry(path, index_mode, config)
-            .map_err(with_backup)?;
-        if now != seen.disk {
-            return Err(with_backup(moved()));
-        }
-        let still = match (&saved, &now, &seen.index) {
-            (Some((_, blob)), Some(Disk::File { .. }), _) => {
-                self.hash_file(path, false).map_err(with_backup)? == *blob
+        // What is on disk is still what was saved (or still clean, or still absent). Checked
+        // before the write and again once the temporary file is written, just before the
+        // rename: a filter can take minutes, and an editor saving the file meanwhile would
+        // otherwise lose that save, which is in no backup.
+        let unchanged = || -> Result<bool, EngineError> {
+            self.check_real_dirs(std::slice::from_ref(path))?;
+            let now = self.disk_entry(path, index_mode, config)?;
+            if now != seen.disk {
+                return Ok(false);
             }
-            (Some(_), _, _) => true,
-            (None, Some(disk), Some(entry)) => self
-                .is_checkout_of(path, entry, disk, config)
-                .map_err(with_backup)?,
-            (None, _, _) => true,
+            Ok(match (&saved, &now, &seen.index) {
+                (Some((_, blob)), Some(Disk::File { .. }), _) => {
+                    self.hash_file(path, false)? == *blob
+                }
+                (Some(_), _, _) => true,
+                (None, Some(disk), Some(entry)) => {
+                    self.is_checkout_of(path, entry, disk, config)?
+                }
+                (None, _, _) => true,
+            })
         };
-        if !still {
+        if !unchanged().map_err(with_backup)? {
             return Err(with_backup(moved()));
         }
-
-        let written = self.write_restored(plan, config).map_err(with_backup)?;
+        let (temp, written) = self.write_restored(plan, config).map_err(with_backup)?;
+        let last = unchanged().and_then(|same| if same { Ok(()) } else { Err(moved()) });
+        let renamed = last.and_then(|()| {
+            // `rename` replaces the file or link (on Windows too, `MoveFileEx` with replace).
+            std::fs::rename(&temp, self.worktree_path(path)).map_err(|e| {
+                EngineError::NotAllowed(msg!(
+                    "engine-file-restore-write-failed",
+                    path = path,
+                    error = e
+                ))
+            })
+        });
+        if let Err(err) = renamed {
+            let _ = std::fs::remove_file(&temp);
+            return Err(with_backup(err));
+        }
 
         let mut warnings = Vec::new();
         let after = self
@@ -529,13 +553,14 @@ impl CliBackend {
         })
     }
 
-    /// Step 5: writes the file of `plan` atomically; what is on disk afterwards, as
+    /// Step 5: writes the file of `plan` to a temporary file next to it (removed on error);
+    /// the temporary file and what will be on disk once it is renamed, as
     /// [`CliBackend::disk_entry`] reads it.
     fn write_restored(
         &self,
         plan: &FileRestorePlan,
         config: CheckoutConfig,
-    ) -> Result<Disk, EngineError> {
+    ) -> Result<(PathBuf, Disk), EngineError> {
         let path = &plan.path;
         let full = self.worktree_path(path);
         let failed = |e: std::io::Error| {
@@ -577,14 +602,15 @@ impl CliBackend {
                     size,
                 }
             };
-            // `rename` replaces the file or link (on Windows too, `MoveFileEx` with replace).
-            std::fs::rename(&temp, &full).map_err(failed)?;
             Ok(disk)
         })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
+        match result {
+            Ok(disk) => Ok((temp, disk)),
+            Err(err) => {
+                let _ = std::fs::remove_file(&temp);
+                Err(err)
+            }
         }
-        result
     }
 
     /// The exact bytes and mode of what is at the path in a commit held by a new
@@ -633,6 +659,24 @@ impl CliBackend {
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
 
+/// The path joined to the worktree stays inside it: every component is a normal name (no
+/// root, Windows drive prefix, `.` or `..`), as the platform reads it. Checked before anything
+/// is read or written at the path, after [`check_restore_path`].
+fn check_inside_workdir(path: &RepoPath) -> Result<(), EngineError> {
+    let relative = os_from_bytes(path.as_bytes());
+    let relative = std::path::Path::new(&relative);
+    let mut components = relative.components().peekable();
+    let normal = components.peek().is_some()
+        && components.all(|c| matches!(c, std::path::Component::Normal(_)));
+    if normal {
+        return Ok(());
+    }
+    Err(EngineError::InvalidParams {
+        id: "file.restore",
+        reason: msg!("engine-file-restore-bad-name", path = path),
+    })
+}
+
 fn unreadable(path: &RepoPath, e: std::io::Error) -> EngineError {
     EngineError::NotAllowed(msg!(
         "engine-file-restore-unreadable",
@@ -654,4 +698,29 @@ fn new_file(path: &std::path::Path, executable: bool) -> std::io::Result<std::fs
     #[cfg(not(unix))]
     let _ = executable;
     options.open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Defense in depth after `check_path` and `check_restore_path`: only normal components.
+    #[test]
+    fn joined_paths_stay_inside_the_worktree() {
+        for bad in ["", "/etc/passwd", "a/../../x", "..", "./x"] {
+            assert!(check_inside_workdir(&bad.into()).is_err(), "{bad}");
+        }
+        for good in ["a", "a/b.txt", ".gitignore", "a:b"] {
+            assert_eq!(
+                check_inside_workdir(&good.into()).is_ok(),
+                !(cfg!(windows) && good.contains(':')),
+                "{good}"
+            );
+        }
+        if cfg!(windows) {
+            for bad in ["C:\\x", "C:x", "\\\\server\\share\\x", "a\\..\\..\\x"] {
+                assert!(check_inside_workdir(&bad.into()).is_err(), "{bad}");
+            }
+        }
+    }
 }

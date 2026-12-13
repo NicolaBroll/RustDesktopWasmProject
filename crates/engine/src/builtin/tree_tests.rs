@@ -507,16 +507,32 @@ fn a_folder_is_in_the_way_only_with_files_on_disk() {
 #[test]
 fn restore_refuses_paths_inside_git_folders() {
     let (r, mut s) = open();
-    for path in [".git/config", "sub/.GIT/hooks/pre-commit", ".git./x"] {
-        match r.run(
-            "file.restore",
-            &mut s,
-            json!({ "path": path, "rev": "HEAD", "confirm": true }),
-        ) {
-            Err(EngineError::InvalidParams { reason, .. }) => {
-                assert_eq!(reason.key(), "engine-file-restore-git-dir", "{path}");
+    let cases = [
+        (".git/config", "engine-file-restore-git-dir"),
+        ("sub/.GIT/hooks/pre-commit", "engine-file-restore-git-dir"),
+        (".git./x", "engine-file-restore-git-dir"),
+        (
+            ".git::$INDEX_ALLOCATION/config",
+            "engine-file-restore-git-dir",
+        ),
+        (".g\u{200c}it/config", "engine-file-restore-git-dir"),
+        ("GIT~1/config", "engine-file-restore-git-dir"),
+        ("..\\..\\x.bat", "engine-file-restore-bad-name"),
+        ("docs\\a.md", "engine-file-restore-bad-name"),
+        ("bell\u{7}", "engine-file-restore-bad-name"),
+    ];
+    for (path, key) in cases {
+        for confirm in [false, true] {
+            match r.run(
+                "file.restore",
+                &mut s,
+                json!({ "path": path, "rev": "HEAD", "confirm": confirm }),
+            ) {
+                Err(EngineError::InvalidParams { reason, .. }) => {
+                    assert_eq!(reason.key(), key, "{path:?}");
+                }
+                other => panic!("{path:?}: {other:?}"),
             }
-            other => panic!("{path}: {other:?}"),
         }
     }
 }

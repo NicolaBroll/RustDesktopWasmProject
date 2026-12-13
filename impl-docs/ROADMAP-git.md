@@ -1393,6 +1393,17 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   comparisons) and runs checkout filters only where an attribute or `core.autocrlf` applies,
   `core.symlinks=false`/`core.fileMode=false` followed as git does, paths inside `.git` refused
   (`engine-file-restore-git-dir`), `MemoryBackend` in-the-way check aligned, docs and wording.
+  Re-check of the new write path: one blocker, found by reading and fixed: with the write through
+  `std::fs` instead of `git restore` a name committed elsewhere (`..\..\x.bat`, `C:\x`,
+  `.git::$INDEX_ALLOCATION`, `.g\u{200C}it`) could, on Windows or HFS+, be written outside the
+  repository or into `.git`; now `check_restore_path` ports git's `is_ntfs_dotgit`/`is_hfs_dotgit`
+  and refuses `\`, control characters and (on Windows) `:` on every platform, before any backup,
+  and the backend checks the joined path has only normal components (`engine-file-restore-bad-name`;
+  discard, discard lines, conflict resolution and clean checked: their paths come from the index
+  or from disk, not from a tree). Also fixed: the last check is repeated after the temporary file
+  is written, right before the rename (a slow smudge filter no longer overwrites a save made
+  meanwhile); the stray temporary file after a crash and the attributes a checkout does not keep
+  (setuid/setgid, xattrs, ACLs, hard links) documented in `discard.md`.
 
 ### S70 — Bisect
 - [ ] **Agent:** `git-engine`, then `egui-ui`; `git-scenarios`; `safety-reviewer`

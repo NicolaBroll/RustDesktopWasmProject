@@ -13,35 +13,47 @@
 //!
 //! `file.restore`, in this order, and nothing is written if a step fails:
 //!
-//! 1. the entry at `rev` ([`restore_source`]); status without fsmonitor; the index (`ls-files -v
-//!    -s`): a gitlink at the path or above it, or a path flagged `--assume-unchanged` /
+//! 1. the entry at `rev` ([`restore_source`]); `index.lock` → [`EngineError::IndexLocked`]
+//!    (another git process is at work); status without fsmonitor; the index (`ls-files -v -s`):
+//!    a gitlink at the path or above it, or a path flagged `--assume-unchanged` /
 //!    `--skip-worktree` (git does not look at the worktree, sparse checkout) → refused; every
-//!    folder on the path a real folder and the path not a folder ([`CliBackend::check_real_dirs`]); what is
-//!    on disk (`lstat`: a regular file or a link, read once; anything else is refused);
+//!    folder on the path a real folder and the path not a folder
+//!    ([`CliBackend::check_real_dirs`]); what is on disk (`lstat`: a regular file or a link,
+//!    anything else is refused). The file's bytes are **never read into memory**: sizes,
+//!    `hash-object --no-filters -- <path>` (git reads the file) and streamed comparisons;
 //! 2. [`restore_local_state`]: `clean` only if the status does not list the path **and** the
-//!    bytes on disk are exactly those git would write from the index entry (`cat-file --filters
-//!    --path=<path>`: a CRLF file with `core.autocrlf=input` is not clean, its bytes would be
-//!    lost); the plan must be the confirmed one ([`check_same_restore_plan`]);
+//!    file on disk is exactly what git writes from the index entry: without checkout conversions
+//!    for the path (`check-attr filter text eol crlf ident working-tree-encoding`, and
+//!    `core.autocrlf`) a size comparison and then the blob id of the bytes; with them the output
+//!    of `cat-file --filters --path=<path>` streamed against the file (so the plan runs the
+//!    user's smudge filters, Git LFS included). `core.symlinks=false` (a link checked out as a
+//!    file with the target) and `core.fileMode=false` (the executable bit on disk does not
+//!    count: the index mode does) are followed as git does; the plan must be the confirmed
+//!    one ([`check_same_restore_plan`]);
 //! 3. backup when `modified`/`untracked`: the exact bytes (`hash-object -w --no-filters`) and
 //!    mode (a link: its target, `120000`) in a commit with only the file (temporary index, fixed
 //!    identity, never signed), held by a new ref `refs/project/backup/discard-...`; verified
 //!    with `ls-tree`;
-//! 4. last check: the folders again, and the file on disk still exactly the one read in 1
-//!    (otherwise refused; the backup ref stays, harmless); then a saved file is removed: `git
-//!    restore` skips a file whose index entry is up to date with the id it would write, even
-//!    when the bytes on disk are not those it would write;
-//! 5. `git --literal-pathspecs -c core.fsmonitor=false restore --source=<oid> --worktree
-//!    --no-overlay -- <path>`: the worktree only, with the checkout filters of the path
-//!    (`.gitattributes`, `core.autocrlf`, `filter.<driver>.smudge`). `git restore` does not take
-//!    `--end-of-options` (it reads it as a path): the source is the resolved commit id, which
-//!    cannot look like an option; the path goes after `--` and is literal. A failure names the
-//!    backup, and the removed file is written back from the bytes read if nothing took its place;
-//! 6. afterwards: the file on disk must be what git should have written (`cat-file --filters`
-//!    of the blob, or the link target) and the index entry the one read in 1, otherwise a
-//!    warning.
+//! 4. last check: the folders again, and the file on disk still the one saved (same kind and
+//!    size, and its bytes hash to the backup blob; for `clean` still clean, for `absent` still
+//!    absent), otherwise refused (the backup ref stays, harmless);
+//! 5. the **atomic write**: the bytes git checks out for the blob at that path (`cat-file
+//!    --filters --path=<path> <blob>`, the same conversion `git restore` applies: smudge and
+//!    process filters, `text`/`eol`/`core.autocrlf`, `ident`, `working-tree-encoding`) are
+//!    streamed into a new temporary file in the same folder (`create_new`; permissions `0777` or
+//!    `0666` minus the umask by the mode at `rev`, as git does), synced, then renamed over the
+//!    path; a link is created as a link at the temporary name (with `core.symlinks=false` a file
+//!    with the target) and renamed. Missing folders are created (each checked to be a real
+//!    folder). Whoever looks sees the old file or the new one, never none: if the process dies
+//!    only a stray `.project-*.tmp` may remain. A failure removes the temporary file and names
+//!    the backup. `git restore` itself is not used: it skips a file whose index entry is up to
+//!    date with the id it would write even when the bytes on disk differ (a `clean` filter that
+//!    does not round-trip), which would have required deleting the file first;
+//! 6. afterwards: the file on disk must have the kind and size written, otherwise a warning; the
+//!    index is never touched (a changed entry is a warning).
 
 use super::CliBackend;
-use crate::command::{failure, os_from_bytes};
+use crate::command::os_from_bytes;
 use project_domain::{Oid, RepoPath};
 use project_engine::{
     EngineError, FileRestoreOutcome, FileRestorePlan, Message, TreeEntry, check_same_restore_plan,
@@ -53,12 +65,31 @@ const LINK: u32 = 0o120000;
 const GITLINK: u32 = 0o160000;
 const BACKUP_MESSAGE: &str = "project: backup of the file before file.restore";
 
+/// What is at the path on disk, as git sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Disk {
+    /// A symbolic link and its target.
+    Link(Vec<u8>),
+    /// A regular file: the git mode (`100644`/`100755`, the index mode with
+    /// `core.fileMode=false`, `120000` for a link checked out as a file with
+    /// `core.symlinks=false`) and its size.
+    File { mode: u32, size: u64 },
+}
+
+/// `core.symlinks` and `core.fileMode`, as git reads them.
+#[derive(Debug, Clone, Copy)]
+struct CheckoutConfig {
+    symlinks: bool,
+    file_mode: bool,
+}
+
 /// What `file.restore` read before writing: the plan, the index entry (mode, id) and what is on
-/// disk (mode, bytes).
+/// disk.
 struct Seen {
     plan: FileRestorePlan,
     index: Option<(u32, Oid)>,
-    disk: Option<(u32, Vec<u8>)>,
+    disk: Option<Disk>,
+    config: CheckoutConfig,
 }
 
 impl CliBackend {
@@ -155,25 +186,48 @@ impl CliBackend {
             .run_head(Some(&self.workdir), &["cat-file", "blob", &hex], max_bytes)
     }
 
-    /// The git mode and bytes of what is at `path` (a link: `120000` and its target), `None` if
-    /// nothing; a folder or a special file is refused.
-    fn disk_entry(&self, path: &RepoPath) -> Result<Option<(u32, Vec<u8>)>, EngineError> {
+    /// A boolean configuration value (`git config --bool --get`); `default` if unset or invalid.
+    fn config_bool(&self, key: &str, default: bool) -> bool {
+        match self
+            .git
+            .output(Some(&self.workdir), &["config", "--bool", "--get", key])
+        {
+            Ok(out) if out.status.success() => match out.stdout.trim_ascii() {
+                b"true" => true,
+                b"false" => false,
+                _ => default,
+            },
+            _ => default,
+        }
+    }
+
+    fn checkout_config(&self) -> CheckoutConfig {
+        CheckoutConfig {
+            symlinks: self.config_bool("core.symlinks", true),
+            // Without an executable bit on disk git keeps the index mode.
+            file_mode: cfg!(unix) && self.config_bool("core.fileMode", true),
+        }
+    }
+
+    /// What is at `path` (`lstat`, no content read), `None` if nothing; a folder or a special
+    /// file is refused. `index_mode` and `config` give the mode as git sees it.
+    fn disk_entry(
+        &self,
+        path: &RepoPath,
+        index_mode: Option<u32>,
+        config: CheckoutConfig,
+    ) -> Result<Option<Disk>, EngineError> {
         let full = self.worktree_path(path);
-        let unreadable = |e: std::io::Error| {
-            EngineError::NotAllowed(msg!(
-                "engine-file-restore-unreadable",
-                path = path,
-                error = e
-            ))
-        };
         let meta = match std::fs::symlink_metadata(&full) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(unreadable(e)),
+            Err(e) => return Err(unreadable(path, e)),
         };
         if meta.file_type().is_symlink() {
-            let target = std::fs::read_link(&full).map_err(unreadable)?;
-            return Ok(Some((LINK, super::discard::os_bytes(target.as_os_str()))));
+            let target = std::fs::read_link(&full).map_err(|e| unreadable(path, e))?;
+            return Ok(Some(Disk::Link(super::discard::os_bytes(
+                target.as_os_str(),
+            ))));
         }
         if !meta.is_file() {
             return Err(EngineError::NotAllowed(msg!(
@@ -181,24 +235,155 @@ impl CliBackend {
                 path = path
             )));
         }
-        let bytes = std::fs::read(&full).map_err(unreadable)?;
-        Ok(Some((super::clean::file_mode(&meta), bytes)))
+        let mode = match index_mode {
+            Some(LINK) if !config.symlinks => LINK,
+            Some(m @ (REGULAR | EXECUTABLE)) if !config.file_mode => m,
+            _ if !config.file_mode => REGULAR,
+            _ => super::clean::file_mode(&meta),
+        };
+        Ok(Some(Disk::File {
+            mode,
+            size: meta.len(),
+        }))
     }
 
-    /// True if `disk` is exactly what git writes for the entry `entry` at `path`.
+    /// The blob id of the bytes of the file `path` without filters (`hash-object --no-filters`,
+    /// git reads the file); with `write` the blob is saved.
+    fn hash_file(&self, path: &RepoPath, write: bool) -> Result<Oid, EngineError> {
+        let mut args = vec!["hash-object", "--no-filters"];
+        if write {
+            args.push("-w");
+        }
+        args.push("--");
+        let os = os_from_bytes(path.as_bytes());
+        let out = self
+            .git
+            .run_with_paths(Some(&self.workdir), &args, &[os.as_os_str()])?;
+        Ok(Oid::from_hex(out.trim_ascii_end())?)
+    }
+
+    /// The size of blob `oid` (`cat-file -s`).
+    fn blob_size(&self, oid: &Oid) -> Result<u64, EngineError> {
+        let out = self.run(&["cat-file", "-s", &oid.to_string()])?;
+        String::from_utf8_lossy(out.trim_ascii_end())
+            .parse()
+            .map_err(|_| super::failure_text(&["cat-file", "-s"], &out))
+    }
+
+    /// The arguments of `cat-file --filters --path=<path> <oid>`.
+    fn filters_args(path: &RepoPath, oid: &Oid) -> [OsString; 4] {
+        let mut arg = OsString::from("--path=");
+        arg.push(os_from_bytes(path.as_bytes()));
+        [
+            "cat-file".into(),
+            "--filters".into(),
+            arg,
+            oid.to_string().into(),
+        ]
+    }
+
+    /// Whether checking out `path` may change the blob's bytes: a `filter`, `ident` or
+    /// `working-tree-encoding` attribute, a `text`/`eol`/`crlf` attribute that is not unset, or
+    /// no `text` attribute with `core.autocrlf=true`.
+    fn checkout_converts(&self, path: &RepoPath) -> Result<bool, EngineError> {
+        let args = [
+            "check-attr",
+            "-z",
+            "filter",
+            "text",
+            "eol",
+            "crlf",
+            "ident",
+            "working-tree-encoding",
+            "--",
+        ];
+        let os = os_from_bytes(path.as_bytes());
+        let out = self
+            .git
+            .run_with_paths(Some(&self.workdir), &args, &[os.as_os_str()])?;
+        // `<path>\0<attribute>\0<value>\0` per attribute.
+        let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
+        // `-text` (also through `binary`) or `-crlf`: no line-ending conversion whatever
+        // `core.autocrlf` says.
+        let mut binary = false;
+        for record in fields.chunks(3) {
+            let [_, attr, value] = record else {
+                continue;
+            };
+            match *value {
+                b"unspecified" => {}
+                b"unset" => binary |= matches!(*attr, b"text" | b"crlf"),
+                _ => return Ok(true),
+            }
+        }
+        Ok(!binary && self.config_bool("core.autocrlf", false))
+    }
+
+    /// True if what is on disk at `path` is exactly what git writes for the index entry
+    /// `entry`, without reading the file into memory (see the module documentation, step 2).
     fn is_checkout_of(
         &self,
         path: &RepoPath,
         entry: &(u32, Oid),
-        disk: &(u32, Vec<u8>),
+        disk: &Disk,
+        config: CheckoutConfig,
     ) -> Result<bool, EngineError> {
-        let (link, bytes) = self.checkout_bytes(path, entry)?;
-        Ok(link == (disk.0 == LINK) && bytes == disk.1)
+        let (mode, oid) = entry;
+        match (disk, *mode) {
+            (Disk::Link(target), LINK) => Ok(config.symlinks
+                && self.blob_size(oid)? == target.len() as u64
+                && self.blob(oid)? == *target),
+            // A link checked out as a file (`core.symlinks=false`): its content is the blob.
+            (Disk::File { mode: LINK, size }, LINK) => {
+                Ok(self.blob_size(oid)? == *size && self.hash_file(path, false)? == *oid)
+            }
+            (Disk::File { size, .. }, REGULAR | EXECUTABLE) => {
+                if !self.checkout_converts(path)? {
+                    return Ok(
+                        self.blob_size(oid)? == *size && self.hash_file(path, false)? == *oid
+                    );
+                }
+                self.same_as_filtered(path, oid)
+            }
+            _ => Ok(false),
+        }
     }
 
-    /// Step 1 and 2 of the module documentation.
+    /// The output of `cat-file --filters` for `oid` at `path`, streamed against the file.
+    fn same_as_filtered(&self, path: &RepoPath, oid: &Oid) -> Result<bool, EngineError> {
+        use std::io::Read;
+        let mut file =
+            std::fs::File::open(self.worktree_path(path)).map_err(|e| unreadable(path, e))?;
+        let mut same = true;
+        let mut mine = Vec::new();
+        let args = Self::filters_args(path, oid);
+        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+        let complete = self
+            .git
+            .stream_stdout(Some(&self.workdir), &args, |chunk| {
+                mine.resize(chunk.len(), 0);
+                let mut read = 0;
+                while read < chunk.len() {
+                    match file.read(&mut mine[read..])? {
+                        0 => break,
+                        n => read += n,
+                    }
+                }
+                same = read == chunk.len() && mine[..] == *chunk;
+                Ok(same)
+            })?;
+        if !complete || !same {
+            return Ok(false);
+        }
+        // And nothing more in the file.
+        let mut rest = [0u8; 1];
+        Ok(file.read(&mut rest).map_err(|e| unreadable(path, e))? == 0)
+    }
+
+    /// Steps 1 and 2 of the module documentation.
     fn restore_seen(&self, path: &RepoPath, rev: &Oid) -> Result<Seen, EngineError> {
         let source = restore_source(path, rev, self.tree_entry_at(rev, path)?)?;
+        self.check_index_unlocked()?;
         let status = self.status_for_write()?;
         let listing = self.index_listing()?;
         let bytes = path.as_bytes();
@@ -224,9 +409,14 @@ impl CliBackend {
             return Err(restore_submodule_here(path));
         }
         self.check_real_dirs(std::slice::from_ref(path))?;
-        let disk = self.disk_entry(path)?;
+        let config = self.checkout_config();
+        let disk = self.disk_entry(path, index.map(|e| e.0), config)?;
+        // The status first: a file it lists is modified whatever its bytes.
+        let listed = status.entries.iter().any(|e| e.path == *path);
         let same_as_index = match (&index, &disk) {
-            (Some(entry), Some(disk)) => self.is_checkout_of(path, entry, disk)?,
+            (Some(entry), Some(disk)) if !listed => {
+                self.is_checkout_of(path, entry, disk, config)?
+            }
             _ => true,
         };
         let local = restore_local_state(
@@ -246,6 +436,7 @@ impl CliBackend {
             },
             index,
             disk,
+            config,
         })
     }
 
@@ -266,15 +457,18 @@ impl CliBackend {
         let path = &confirmed.path;
         let seen = self.restore_seen(path, &confirmed.rev)?;
         check_same_restore_plan(&seen.plan, confirmed)?;
-        let plan = seen.plan;
-        let backup = match (&seen.disk, plan.local.needs_backup()) {
-            (Some((mode, bytes)), true) => Some(self.restore_backup(&plan, *mode, bytes)?),
+        let plan = &seen.plan;
+        let config = seen.config;
+        let index_mode = seen.index.map(|e| e.0);
+        let saved = match (&seen.disk, plan.local.needs_backup()) {
+            (Some(disk), true) => Some(self.restore_backup(plan, disk)?),
             _ => None,
         };
+        let backup = saved.as_ref().map(|(name, _)| name.clone());
         let with_backup = |err: EngineError| match &backup {
             None => err,
             Some(backup) => EngineError::GitWithReason {
-                command: "restore".to_owned(),
+                command: "file.restore".to_owned(),
                 reason: msg!(
                     "engine-note-semicolon",
                     text = err.to_string(),
@@ -282,68 +476,40 @@ impl CliBackend {
                 ),
             },
         };
+        let moved = || EngineError::NotAllowed(msg!("engine-file-restore-moved", path = path));
 
-        // Last check before writing: what is on disk is still what was read (and saved).
+        // Last check before writing: what is on disk is still what was saved (or still clean,
+        // or still absent).
         self.check_real_dirs(std::slice::from_ref(path))
             .map_err(with_backup)?;
-        if self.disk_entry(path).map_err(with_backup)? != seen.disk {
-            return Err(with_backup(EngineError::NotAllowed(msg!(
-                "engine-file-restore-moved",
-                path = path
-            ))));
+        let now = self
+            .disk_entry(path, index_mode, config)
+            .map_err(with_backup)?;
+        if now != seen.disk {
+            return Err(with_backup(moved()));
         }
-        let source = format!("--source={}", plan.rev);
-        let args = [
-            "--literal-pathspecs",
-            "-c",
-            "core.fsmonitor=false",
-            "restore",
-            &source,
-            "--worktree",
-            "--no-overlay",
-            "--",
-        ];
-        // The saved file is removed first: `git restore` skips a file whose index entry is
-        // up to date and has the id it would write, even if the bytes on disk are not those it
-        // would write (a `clean` filter that does not round-trip).
-        if let (Some(_), Some(_)) = (&backup, &seen.disk) {
-            std::fs::remove_file(self.worktree_path(path)).map_err(|e| {
-                with_backup(EngineError::NotAllowed(msg!(
-                    "engine-file-restore-unreadable",
-                    path = path,
-                    error = e
-                )))
-            })?;
-        }
-        let os = os_from_bytes(path.as_bytes());
-        let out = self
-            .git
-            .output_with_paths(Some(&self.workdir), &args, &[os.as_os_str()]);
-        let failed = match out {
-            Ok(out) if out.status.success() => None,
-            Ok(out) => Some(failure(&args, &out)),
-            Err(e) => Some(e),
-        };
-        if let Some(err) = failed {
-            // The file removed above goes back where nothing took its place (it is also in the
-            // backup, which the error names).
-            if let (Some(_), Some((mode, bytes))) = (&backup, &seen.disk)
-                && matches!(self.disk_entry(path), Ok(None))
-            {
-                let _ = self.recreate(path, *mode, bytes);
+        let still = match (&saved, &now, &seen.index) {
+            (Some((_, blob)), Some(Disk::File { .. }), _) => {
+                self.hash_file(path, false).map_err(with_backup)? == *blob
             }
-            return Err(with_backup(err));
+            (Some(_), _, _) => true,
+            (None, Some(disk), Some(entry)) => self
+                .is_checkout_of(path, entry, disk, config)
+                .map_err(with_backup)?,
+            (None, _, _) => true,
+        };
+        if !still {
+            return Err(with_backup(moved()));
         }
 
+        let written = self.write_restored(plan, config).map_err(with_backup)?;
+
         let mut warnings = Vec::new();
-        let written = self.disk_entry(path).ok().flatten();
-        let as_expected = match &written {
-            Some(disk) => self
-                .is_checkout_of(path, &(plan.mode, plan.oid), disk)
-                .unwrap_or(false),
-            None => false,
-        };
-        if !as_expected {
+        let after = self
+            .disk_entry(path, Some(plan.mode), config)
+            .ok()
+            .flatten();
+        if after != Some(written) {
             warnings.push(self.restore_note(
                 msg!("engine-file-restore-not-as-expected", path = path),
                 backup.as_deref(),
@@ -357,22 +523,82 @@ impl CliBackend {
             warnings.push(msg!("engine-file-restore-index-moved", path = path));
         }
         Ok(FileRestoreOutcome {
-            plan,
+            plan: seen.plan,
             backup,
             warnings,
         })
     }
 
-    /// The exact bytes and mode of the file in a commit held by a new
-    /// `refs/project/backup/discard-...` ref, verified.
+    /// Step 5: writes the file of `plan` atomically; what is on disk afterwards, as
+    /// [`CliBackend::disk_entry`] reads it.
+    fn write_restored(
+        &self,
+        plan: &FileRestorePlan,
+        config: CheckoutConfig,
+    ) -> Result<Disk, EngineError> {
+        let path = &plan.path;
+        let full = self.worktree_path(path);
+        let failed = |e: std::io::Error| {
+            EngineError::NotAllowed(msg!(
+                "engine-file-restore-write-failed",
+                path = path,
+                error = e
+            ))
+        };
+        self.create_real_parents(path).map_err(failed)?;
+        let temp = super::atomic::temp_name(&full);
+        let result = (|| -> Result<Disk, EngineError> {
+            let disk = if plan.mode == LINK {
+                let target = self.blob(&plan.oid)?;
+                if config.symlinks {
+                    super::clean::make_link(&target, &temp).map_err(failed)?;
+                    Disk::Link(target)
+                } else {
+                    let size = target.len() as u64;
+                    let mut file = new_file(&temp, false).map_err(failed)?;
+                    std::io::Write::write_all(&mut file, &target).map_err(failed)?;
+                    file.sync_all().map_err(failed)?;
+                    Disk::File { mode: LINK, size }
+                }
+            } else {
+                let mut file = new_file(&temp, plan.mode == EXECUTABLE).map_err(failed)?;
+                let mut size = 0u64;
+                let args = Self::filters_args(path, &plan.oid);
+                let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+                self.git
+                    .stream_stdout(Some(&self.workdir), &args, |chunk| {
+                        std::io::Write::write_all(&mut file, chunk)?;
+                        size += chunk.len() as u64;
+                        Ok(true)
+                    })?;
+                file.sync_all().map_err(failed)?;
+                Disk::File {
+                    mode: plan.mode,
+                    size,
+                }
+            };
+            // `rename` replaces the file or link (on Windows too, `MoveFileEx` with replace).
+            std::fs::rename(&temp, &full).map_err(failed)?;
+            Ok(disk)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result
+    }
+
+    /// The exact bytes and mode of what is at the path in a commit held by a new
+    /// `refs/project/backup/discard-...` ref, verified: the ref and the blob saved.
     fn restore_backup(
         &self,
         plan: &FileRestorePlan,
-        mode: u32,
-        bytes: &[u8],
-    ) -> Result<String, EngineError> {
+        disk: &Disk,
+    ) -> Result<(String, Oid), EngineError> {
         let path = &plan.path;
-        let blob = self.hash_blob(bytes)?;
+        let (mode, blob) = match disk {
+            Disk::Link(target) => (LINK, self.hash_blob(target)?),
+            Disk::File { mode, .. } => (*mode, self.hash_file(path, true)?),
+        };
         let message = format!(
             "{BACKUP_MESSAGE}\n\nThe exact bytes and mode of the file before file.restore from \
              {} (`git show <commit>:<path>`):\n\n{path}\n",
@@ -388,7 +614,7 @@ impl CliBackend {
                 path = path
             )));
         }
-        Ok(backup)
+        Ok((backup, blob))
     }
 
     /// `note` and, if there is one, where the file before the restore is.
@@ -402,4 +628,30 @@ impl CliBackend {
             ),
         }
     }
+}
+
+const REGULAR: u32 = 0o100644;
+const EXECUTABLE: u32 = 0o100755;
+
+fn unreadable(path: &RepoPath, e: std::io::Error) -> EngineError {
+    EngineError::NotAllowed(msg!(
+        "engine-file-restore-unreadable",
+        path = path,
+        error = e
+    ))
+}
+
+/// A new file (`create_new`) with the permissions git gives a checked-out file: `0777` for an
+/// executable, `0666` otherwise, minus the umask.
+fn new_file(path: &std::path::Path, executable: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if executable { 0o777 } else { 0o666 });
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    options.open(path)
 }

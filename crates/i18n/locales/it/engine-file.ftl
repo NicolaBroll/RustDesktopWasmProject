@@ -7,7 +7,7 @@ engine-file-not-a-file = `{ $path }` è { $kind ->
 } nel commit `{ $rev }`, non un file
 engine-file-show-too-large = `max_bytes` è al massimo { $max } (16 MiB), non { $value }
 engine-file-restore-confirm = `{ $path }` sarà scritto com'è nel commit { $rev }, solo nel worktree (l'indice non cambia). { $local ->
-    [modified] Le sue modifiche locali saranno prima salvate in un backup (`refs/project/backup/discard-...`)
+    [modified] Le modifiche locali del file saranno prima salvate in un backup (`refs/project/backup/discard-...`)
     [untracked] Il file non tracciato in quel percorso sarà prima salvato in un backup (`refs/project/backup/discard-...`)
     [absent] Il file ora non è nel worktree: sarà creato
    *[clean] Non ha modifiche locali: non si perde niente (la versione attuale è in HEAD)
@@ -23,3 +23,5 @@ engine-file-restore-backup-incomplete = il backup (`{ $backup }`) non ha il cont
 engine-file-restore-backup-saved = il file prima del ripristino è salvato in `{ $backup }`
 engine-file-restore-not-as-expected = dopo il ripristino `{ $path }` non è quello che git avrebbe dovuto scrivere (un altro programma, o un filtro?)
 engine-file-restore-index-moved = la voce dell'indice di `{ $path }` è cambiata durante il ripristino (un altro processo git?)
+engine-file-restore-write-failed = `{ $path }` non si scrive ({ $error }): il file è com'era
+engine-file-restore-git-dir = `{ $path }` è dentro una cartella `.git`: git non ci scrive mai da un commit, niente scritto

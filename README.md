@@ -144,9 +144,9 @@ the file still has the bytes written, `edit.redo` the other way round. Result: `
 
 `file.restore {"path", "rev", "confirm"}` writes a file as it is in commit `rev` into the working
 tree only (the index does not change: stage it afterwards), with the checkout filters
-(`.gitattributes`, `core.autocrlf`). A path missing at `rev`, a folder, a submodule, an unmerged
-path, an operation in progress and a file flagged `--assume-unchanged`/`--skip-worktree` are
-refused. Without `"confirm": true` the error says whether local changes will be saved. If the
+(`.gitattributes`, `core.autocrlf`), atomically (temporary file and rename). A path missing at
+`rev`, a folder, a submodule, a path inside `.git`, an unmerged path, an operation in progress, a
+held `index.lock` and a file flagged `--assume-unchanged`/`--skip-worktree` are refused. Without `"confirm": true` the error says whether local changes will be saved. If the
 file has local changes (or git would not write its exact bytes back) or is untracked/ignored, its
 exact bytes and mode are first saved in `refs/project/backup/discard-...` (no backup, no write).
 It does not go into the journal. Result: `{"path", "rev", "mode", "oid", "local": "absent" |

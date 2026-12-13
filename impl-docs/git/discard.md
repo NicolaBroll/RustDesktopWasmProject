@@ -255,68 +255,101 @@ The `MemoryBackend` records backups in `MemoryBackend::clean_backups`
 `file.restore {"path", "rev", "confirm"}` (S69; code: `crates/engine/src/git/tree.rs`,
 `crates/engine/src/builtin/tree.rs`, `crates/git/src/backend/tree.rs`,
 `crates/engine/src/git/memory/tree.rs`) writes the file `path` as it is in commit `rev` into the
-**working tree only**: the index is not touched (the user stages the result; to undo the restore
-there is the backup, or the index version through `worktree.discard`). The checkout filters of the
-path apply (`.gitattributes`, `core.autocrlf`, `filter.<driver>.smudge`, Git LFS), as for any
-checkout. Choices:
+**worktree only**: the index is not touched (the user stages the result; to undo the restore there
+is the backup, or the index version through `worktree.discard`). The checkout conversions of the
+path apply (`.gitattributes` `filter` with smudge or process filters such as Git LFS, `text`,
+`eol`, `core.autocrlf`, `ident`, `working-tree-encoding`), exactly those `git restore` applies.
+Choices:
 
 - **What can be restored.** `rev` must lead to a commit (`UnknownRev`). At `rev` the path must be a
   file or a link (`InvalidParams`: missing `engine-file-missing-at`, a folder or a submodule
   `engine-file-not-a-file`). A path absent at `rev` is refused rather than deleted: deleting is
   `worktree.discard`/`worktree.clean`, with their own backups. A **link** is restored as a link
-  (with `core.symlinks=false` git writes a file with the target, as every checkout does).
-- **Refused in the worktree** (`NotAllowed`, nothing written, all before the confirmation): an
-  operation in progress (merge, rebase, cherry-pick, revert, bisect, am; `engine-operation-in-progress`
-  with `engine-busy-worktree`), an unmerged path (`engine-file-restore-unmerged`: resolve it first),
-  a submodule at the path or above it in the index (`engine-file-restore-submodule-here`), a path
-  flagged `--assume-unchanged` or `--skip-worktree` (`engine-file-restore-hidden`: git does not look
-  at the file, its changes could not be seen nor saved; sparse checkout marks paths outside the
-  cone this way), a folder at the path or a file or link in place of one of its folders
-  (`engine-discard-in-the-way-git`: `git restore` would delete it), a special file (FIFO, socket:
+  (with `core.symlinks=false` as a file with the target, as git does).
+- **Never inside `.git`.** A path with a component `.git` in any case, also followed by dots or
+  spaces (which Windows drops) or as the short name `git~1`, is refused first, before the commit
+  is even read (`InvalidParams` `engine-file-restore-git-dir`; `check_restore_path`, the rule of
+  git's own `verify_path`): a crafted commit with `.git/config` or `.git/hooks/...` in its tree
+  must not overwrite the repository's configuration or hooks. `repo.tree` and `file.show` still
+  show such entries (they only read).
+- **Refused in the worktree** (nothing written, all before the confirmation): `index.lock` held by
+  another git process (`IndexLocked`, checked before any backup, so no stray backup ref); an
+  operation in progress (merge, rebase, cherry-pick, revert, bisect, am;
+  `engine-operation-in-progress` with `engine-busy-worktree`); an unmerged path
+  (`engine-file-restore-unmerged`: resolve it first); a submodule at the path or above it in the
+  index (`engine-file-restore-submodule-here`); a path flagged `--assume-unchanged` or
+  `--skip-worktree` (`engine-file-restore-hidden`: git does not look at the file, its changes could
+  not be seen nor saved; sparse checkout marks paths outside the cone this way); a folder at the
+  path or a file or link in place of one of its folders (`engine-discard-in-the-way-git`: writing
+  the file would delete it; only what is on disk counts, index entries under the path whose files
+  are gone do not, on both backends); a special file (FIFO, socket:
   `engine-file-restore-not-a-file`). Paths with `..`, `.`, empty components or absolute are refused
   by the command (`engine-path-*`). Detached HEAD and a branch without commits change nothing.
 - **What is there now** (`LocalState`, `"local"` in the result): `absent` (nothing on disk: nothing
   to lose, a tracked file deleted from the worktree still has its index version), `clean` (tracked,
-  the status does not list it, **and** the bytes on disk are exactly those git writes from the index
-  entry, `cat-file --filters --path=<path>`: it is in HEAD), `modified` (any other tracked file: staged
-  or unstaged changes, or bytes git would not write back, e.g. a `clean` filter that does not
-  round-trip), `untracked` (not in the index: untracked or ignored).
+  the status does not list it, **and** the file on disk is exactly what git writes from the index
+  entry: it is in HEAD), `modified` (any other tracked file: staged or unstaged changes, or bytes git
+  would not write back, e.g. a `clean` filter that does not round-trip), `untracked` (not in the
+  index: untracked or ignored). As git: with `core.symlinks=false` a tracked link checked out as a
+  file with its target is a link (clean, saved with `120000`), with `core.fileMode=false` (and on
+  Windows) the executable bit on disk does not count and the index mode (`100755`) is the one
+  saved.
+- **The plan reads no file into memory.** The "exactly what git writes" check compares sizes first
+  (a different size is `modified`, nothing read), then the blob id of the bytes (`hash-object
+  --no-filters -- <path>`: git reads the file). Only when a checkout conversion applies to the path
+  (`check-attr filter text eol crlf ident working-tree-encoding` gives something other than
+  unspecified/unset, or no `text` attribute with `core.autocrlf=true`) is the output of `cat-file
+  --filters --path=<path>` streamed against the file: **then the plan (the call without `confirm`
+  too) runs the user's checkout filters**, a Git LFS smudge included (which may download the
+  object). A file the status already lists as changed skips the check.
 - **`"confirm": true` is mandatory.** Without it `ConfirmRequired` (`engine-file-restore-confirm`)
   saying what will be written and, by `local`, whether the file will first be saved in a backup.
-  `GitIndex::restore_file` receives the confirmed plan (`{"path", "rev", "mode", "oid", "local"}`)
-  and refuses with `NotAllowed` `engine-file-restore-changed` if the plan read again before writing
-  differs (another state of the file, another blob at `rev`).
+- **The plan inside the confirmed call.** The confirmed call computes the plan, as the call without
+  `confirm` did, and the backend computes it again right before writing; if the two differ
+  (another state of the file, another blob at `rev`) → `NotAllowed` `engine-file-restore-changed`.
+  As for `worktree.clean`, it is not the plan the user saw that is compared: what the confirmation
+  showed and what is written can only differ in `local`, and every `local` is safe by itself (an
+  `absent`/`clean` file loses nothing, a `modified`/`untracked` one is saved first, and the last
+  check below compares the file with the backup itself), so a change between the confirmation and
+  the call costs at most a backup the user did not expect, never data.
 - **Backup** for `modified` and `untracked`: the same backup as `worktree.discard_lines` (the one
   `worktree.discard`'s `git stash create` cannot take: it does not save untracked files nor exact
   bytes): a commit whose tree has only the file, with its exact bytes and mode (`hash-object -w
-  --no-filters`; a link: its target and `120000`), built in a temporary index (the user's index is
-  never touched), fixed identity, never signed, held by a new ref
-  `refs/project/backup/discard-<seconds>-<nanoseconds>` (kind `discard` in `backup.list`; `git show
-  <ref>:<path>`). Verified with `ls-tree`. **No backup, no write.** The ref is in the result
-  (`"backup"`), `null` for `absent` and `clean`.
+  --no-filters -- <path>`; a link: its target and `120000`), built in a temporary index (the user's
+  index is never touched), fixed identity, never signed, held by a new ref
+  `refs/project/backup/discard-<seconds>-<nanoseconds>` (kind `discard` in `backup.list`, so it is
+  listed in File → Backups… (S68) and can be applied or deleted there; `git show <ref>:<path>`).
+  Verified with `ls-tree`. **No backup, no write.** The ref is in the result (`"backup"`), `null`
+  for `absent` and `clean`.
+- **The write is atomic, the file is never deleted first.** The bytes are those `git restore` would
+  write: `cat-file --filters --path=<path> <blob>` runs the same conversion (`convert_to_working_tree`:
+  smudge and process filters, line endings, `ident`, `working-tree-encoding`), streamed into a new
+  temporary file `.project-<pid>-<nanoseconds>.tmp` in the same folder (`create_new`, permissions
+  `0777`/`0666` minus the umask by the mode at `rev`, as git's checkout), synced, then renamed over
+  the path (a link: created at the temporary name, then renamed). Missing folders are created, each
+  checked to be a real folder. Whoever looks sees the old file or the new one: if the app dies at any
+  point the path still holds one of the two (at worst a stray `.project-*.tmp` remains, untracked),
+  and the old bytes are in the backup ref anyway. `git restore` is not used: it skips a file whose
+  index entry is up to date and has the id it would write even when the bytes on disk differ, so it
+  would have needed the file deleted first, leaving a window in which a killed process loses the
+  file until the user recovers it from Backups….
 - **Not in the journal.** No ref moves (§7 journals ref moves and the worktree changes whose undo
-  can be checked); the restored file is one `git restore` away from any later state, the old
-  content is in the backup ref (and for `clean` in HEAD). An undo would have to compare the whole
-  file against what was written, as `worktree.discard_lines` does, for a write the user can repeat
-  from the backup list; this keeps the command simple. `edit.undo` after it undoes the previous
-  journaled operation, which checks the worktree as usual.
+  can be checked); the old content is in the backup ref (and for `clean` in HEAD). An undo would
+  have to compare the whole file against what was written, as `worktree.discard_lines` does, for a
+  write the user can repeat from the backup list; this keeps the command simple. `edit.undo` after
+  it undoes the previous journaled operation, which checks the worktree as usual.
 
-The `CliBackend`, in this order: the entry at `rev` (`ls-tree --long`); status without fsmonitor;
-index (`ls-files -v -s`: gitlinks, flags); directory check (`check_real_dirs`); `lstat` of the path
-and its bytes, read once; `LocalState` (with `cat-file --filters` of the index entry when both
-exist) and comparison with the confirmed plan; backup; **last check**: the directories again and
-the file still exactly the one read (otherwise `engine-file-restore-moved`, nothing written, the
-backup ref stays); a saved file is **removed** (`git restore` skips a file whose index entry is up
-to date and has the id it would write, even when the bytes on disk are not those it would write);
-`git --literal-pathspecs -c core.fsmonitor=false restore --source=<commit id> --worktree --no-overlay
--- <path>` (git >= 2.23; `restore` does not accept `--end-of-options`, it takes it as a path: only
-the resolved id reaches it, hexadecimal, it cannot look like an option; the path after `--` is
-literal). If git fails, the error names the backup (`engine-file-restore-backup-saved`) and, if
-nothing took its place, the removed file is written back from the bytes read (`create_new`, mode
-kept, links as links). Afterwards the file is read again: if it is not what git should have written
-(`cat-file --filters` of the blob, or the target for a link), or the index entry changed, a warning
-in `warnings`. Only the instant between the last check and `git restore` remains, in which an editor
-saving the file would lose that save.
+The `CliBackend`, in this order: the path check; the entry at `rev` (`ls-tree --long`);
+`index.lock`; status without fsmonitor; index (`ls-files -v -s`: gitlinks, flags); directory check
+(`check_real_dirs`); `lstat` of the path; `LocalState` (as above) and comparison of the two plans;
+backup; **last check**: the directories again and the file still the one saved (same kind and size,
+and its bytes hash to the backup blob; `clean` still clean, `absent` still absent; otherwise
+`engine-file-restore-moved`, nothing written, the backup ref stays); the atomic write (a failure
+removes the temporary file, leaves the file as it was, `engine-file-restore-write-failed`, and names
+the backup, `engine-file-restore-backup-saved`). Afterwards the path is read again (`lstat`): if it
+does not have the kind and size written, or the index entry changed, a warning in `warnings`. Only
+the instant between the last check and the rename remains, in which an editor saving the file would
+lose that save (the backup has the bytes checked just before).
 
 Result: `{"path", "rev", "mode", "oid", "local", "backup": string | null, "warnings", "status",
 "status_error"?}` (`mode`/`oid`: the entry written, as at `rev`).
@@ -325,14 +358,3 @@ The `MemoryBackend` has no filters, links or executable bits in its worktree: th
 the blob's; a tracked file keeps its status entry recomputed against the index, an untracked one
 becomes (or stays) an untracked entry. Its backups go in `MemoryBackend::line_backups`
 (`refs/project/backup/discard-<n>`), `fail_line_backups` makes them fail.
-
-In the UI (`crates/ui/src/restore.rs`, dialog in `view/tree_view.rs`): "Restore this version…"
-and "Restore the version before this commit…" in the menu of a commit's changed files (details,
-stash and backup panels) and of the entries of a file's history, "Restore this version…" in the
-read-only view of a file of the tree. The version before is sent as the id of the commit's first
-parent (the one the file list compares to), at the old path for a rename; it is off for a file
-the commit added or copied and for a root commit, "this version" for a file the commit deleted;
-both for a submodule. The check without `confirm` opens a red dialog with the engine's
-`ConfirmRequired` text (Cancel focused, Enter never restores); "Restore" resends with
-`"confirm": true`; the status bar names the backup and the status is re-read. A refusal stays in
-the dialog with the engine's reason.

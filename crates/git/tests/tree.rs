@@ -4,7 +4,8 @@
 //! with local changes (backup with the old bytes), of a file deleted since, over an untracked
 //! file, refusals (absent at rev, folder, submodule, unmerged, operation in progress, hidden
 //! flags, missing confirm), CRLF with `core.autocrlf` and a `.gitattributes` filter, a name
-//! starting with `-`, a link, and failures (backup ref, `git restore` after the backup).
+//! starting with `-`, a link, failures (backup ref, the write after the backup), `index.lock`,
+//! `.git` paths, `core.symlinks=false` / `core.fileMode=false`, filters in the plan, a large file.
 
 mod common;
 
@@ -713,4 +714,185 @@ fn failure_after_the_backup_names_it() {
     assert_eq!(saved, "untracked now");
     // The file is back as it was.
     assert_eq!(bytes(&repo, "f.up"), b"untracked now\n");
+}
+
+/// A held `index.lock` (another git process at work) is refused before any backup.
+#[test]
+fn index_lock_is_refused_before_the_backup() {
+    let repo = Repo::new();
+    repo.commit_file("f.txt", "one\n", "first");
+    repo.write("f.txt", "mine\n");
+    repo.write(".git/index.lock", "");
+    let (r, mut s) = open(&repo);
+    for confirm in [false, true] {
+        let err = r
+            .run(
+                "file.restore",
+                &mut s,
+                json!({ "path": "f.txt", "rev": "HEAD", "confirm": confirm }),
+            )
+            .unwrap_err();
+        assert!(matches!(err, EngineError::IndexLocked { .. }), "{err}");
+    }
+    assert_eq!(backups(&repo), "");
+    assert_eq!(bytes(&repo, "f.txt"), b"mine\n");
+}
+
+/// A crafted commit with `.git/config` in its tree: refused before anything else.
+#[test]
+fn paths_inside_git_are_refused() {
+    let repo = Repo::new();
+    repo.commit_file("f.txt", "one\n", "first");
+    let input = "[core]\n\thooksPath = /tmp/evil\n";
+    let mut child = std::process::Command::new("git")
+        .args(["-C", repo.path_str(), "hash-object", "-w", "--stdin"])
+        .envs(common::GIT_ENV.iter().copied())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), input.as_bytes()).unwrap();
+    let blob = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let mktree = |entries: String| {
+        let mut child = std::process::Command::new("git")
+            .args(["-C", repo.path_str(), "mktree"])
+            .envs(common::GIT_ENV.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), entries.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let inner = mktree(format!("100644 blob {}\tconfig\n", blob.trim()));
+    let root = mktree(format!("040000 tree {inner}\t.git\n"));
+    let commit = repo.git(&["commit-tree", "-m", "evil", &root]);
+    let config = bytes(&repo, ".git/config");
+    let (r, mut s) = open(&repo);
+    // The tree shows it, the restore refuses it.
+    let out = run(&r, &mut s, "repo.tree", json!({ "rev": commit }));
+    assert_eq!(out["entries"][0]["name"], ".git");
+    for (path, confirm) in [
+        (".git/config", false),
+        (".git/config", true),
+        (".GIT/config", true),
+    ] {
+        assert_eq!(
+            invalid_key(r.run(
+                "file.restore",
+                &mut s,
+                json!({ "path": path, "rev": commit, "confirm": confirm })
+            )),
+            "engine-file-restore-git-dir"
+        );
+    }
+    assert_eq!(bytes(&repo, ".git/config"), config);
+    assert_eq!(backups(&repo), "");
+}
+
+/// With `core.symlinks=false` a tracked link is a file with the target: clean, no backup, no
+/// warning. With `core.fileMode=false` the backup keeps the index mode (`100755`).
+#[cfg(unix)]
+#[test]
+fn symlinks_and_file_mode_off_follow_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    repo.commit_file("target", "t\n", "first");
+    std::os::unix::fs::symlink("target", repo.path().join("link")).unwrap();
+    repo.write("run.sh", "echo 1\n");
+    std::fs::set_permissions(
+        repo.path().join("run.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    repo.git(&["add", "-A"]);
+    repo.commit("link and script");
+    repo.git(&["config", "core.symlinks", "false"]);
+    repo.git(&["config", "core.fileMode", "false"]);
+    std::fs::remove_file(repo.path().join("link")).unwrap();
+    repo.git(&["checkout", "--", "link"]);
+    assert!(
+        !std::fs::symlink_metadata(repo.path().join("link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    let (r, mut s) = open(&repo);
+    let out = restore(&r, &mut s, "link", "HEAD").unwrap();
+    assert_eq!(out["local"], "clean");
+    assert_eq!(out["backup"], Value::Null);
+    assert_eq!(out["warnings"], json!([]));
+    assert_eq!(bytes(&repo, "link"), b"target");
+
+    // The executable bit is gone on disk, the content changed: the backup has 100755.
+    std::fs::write(repo.path().join("run.sh"), "echo 2\n").unwrap();
+    std::fs::set_permissions(
+        repo.path().join("run.sh"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let out = restore(&r, &mut s, "run.sh", "HEAD").unwrap();
+    assert_eq!(out["local"], "modified");
+    let backup = out["backup"].as_str().unwrap();
+    let saved = repo.git(&["ls-tree", backup, "run.sh"]);
+    assert!(saved.starts_with("100755 "), "{saved}");
+    assert_eq!(out["warnings"], json!([]));
+}
+
+/// The plan runs no checkout filter for a path without conversions; with a filter attribute
+/// it does (documented).
+#[test]
+fn the_plan_runs_filters_only_where_they_apply() {
+    let repo = Repo::new();
+    repo.write(".gitattributes", "*.up filter=trap\n");
+    repo.git(&["config", "filter.trap.clean", "cat"]);
+    repo.git(&["config", "filter.trap.smudge", "touch smudged && cat"]);
+    repo.write("t.txt", "plain\n");
+    repo.write("f.up", "filtered\n");
+    repo.git(&["add", "-A"]);
+    repo.commit("first");
+    let _ = std::fs::remove_file(repo.path().join("smudged"));
+    let (r, mut s) = open(&repo);
+    let err = r
+        .run(
+            "file.restore",
+            &mut s,
+            json!({ "path": "t.txt", "rev": "HEAD" }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, EngineError::ConfirmRequired { .. }), "{err}");
+    assert!(!repo.path().join("smudged").exists());
+    let err = r
+        .run(
+            "file.restore",
+            &mut s,
+            json!({ "path": "f.up", "rev": "HEAD" }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, EngineError::ConfirmRequired { .. }), "{err}");
+    assert!(repo.path().join("smudged").exists());
+}
+
+/// A large untracked file at the path is saved and replaced without being read into memory
+/// by the app (git reads it for the backup).
+#[test]
+fn a_large_file_at_the_path() {
+    let repo = Repo::new();
+    repo.commit_file("big.bin", "small\n", "first");
+    repo.git(&["rm", "--quiet", "--cached", "big.bin"]);
+    repo.commit("untrack");
+    let file = std::fs::File::create(repo.path().join("big.bin")).unwrap();
+    file.set_len(64 << 20).unwrap();
+    drop(file);
+    let (r, mut s) = open(&repo);
+    let out = restore(&r, &mut s, "big.bin", "HEAD~1").unwrap();
+    assert_eq!(out["local"], "untracked");
+    let backup = out["backup"].as_str().unwrap();
+    let size = repo.git(&["cat-file", "-s", &format!("{backup}:big.bin")]);
+    assert_eq!(size, (64u64 << 20).to_string());
+    assert_eq!(bytes(&repo, "big.bin"), b"small\n");
 }

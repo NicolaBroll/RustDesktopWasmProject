@@ -460,7 +460,7 @@ impl CliBackend {
     /// Creates the missing folders in the path of `path` one level at a time, checking right
     /// after finding or creating each one that it is a real folder (not a link, not a file):
     /// nothing is ever written through a link.
-    fn create_real_parents(&self, path: &RepoPath) -> std::io::Result<()> {
+    pub(super) fn create_real_parents(&self, path: &RepoPath) -> std::io::Result<()> {
         for dir in parents(path) {
             let full = self.worktree_path(&dir);
             match std::fs::symlink_metadata(&full) {
@@ -555,12 +555,12 @@ fn set_executable(_path: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn make_link(target: &[u8], path: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn make_link(target: &[u8], path: &std::path::Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(crate::command::os_from_bytes(target), path)
 }
 
 #[cfg(not(unix))]
-fn make_link(target: &[u8], path: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn make_link(target: &[u8], path: &std::path::Path) -> std::io::Result<()> {
     // Like git with `core.symlinks=false`: a file with the target as its content.
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()

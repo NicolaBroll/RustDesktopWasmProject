@@ -131,11 +131,18 @@ impl MemoryBackend {
         let source = restore_source(path, rev, self.memory_tree_entry(rev, path)?)?;
         let status = self.status()?;
         let index = self.index_tree();
-        // A folder in the worktree at the path: restoring the file would delete what is in it.
+        // A folder in the worktree at the path (files on disk under it, as the `CliBackend`
+        // sees with `lstat`): restoring the file would delete what is in it. Index entries
+        // under the path whose files are gone from disk do not count.
         let mut prefix = path.as_bytes().to_vec();
         prefix.push(b'/');
-        let under = |p: &RepoPath| p.as_bytes().starts_with(&prefix);
-        if index.keys().any(under) || self.worktree.keys().any(under) {
+        let under = |p: &&RepoPath| p.as_bytes().starts_with(&prefix);
+        let in_the_way = self.worktree.keys().any(|p| under(&p))
+            || index
+                .keys()
+                .filter(under)
+                .any(|p| self.on_disk(p).is_some());
+        if in_the_way {
             return Err(EngineError::NotAllowed(msg!(
                 "engine-discard-in-the-way-git",
                 files = format!("`{path}`"),

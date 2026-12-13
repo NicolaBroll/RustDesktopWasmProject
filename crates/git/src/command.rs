@@ -294,6 +294,29 @@ impl Git {
         args: &[&str],
         limit: u64,
     ) -> Result<Vec<u8>, EngineError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let mut head = Vec::new();
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        self.stream_stdout(dir, &args, |chunk| {
+            let room = limit - head.len();
+            head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            Ok(head.len() < limit)
+        })?;
+        Ok(head)
+    }
+
+    /// Runs git (arguments may be non-UTF-8) and hands its stdout to `on_chunk` piece by piece,
+    /// never holding all of it (a `cat-file --filters` of a large file compared with, or copied
+    /// into, a file). `on_chunk` returns `Ok(false)` to stop: git is killed and its exit code does
+    /// not count, the result is `Ok(false)`. An error of `on_chunk` stops git too and is
+    /// returned (as [`EngineError::NotAllowed`] with the I/O text). Otherwise `Ok(true)`, or
+    /// [`EngineError::Git`] with the stderr text if git failed.
+    pub(crate) fn stream_stdout(
+        &self,
+        dir: Option<&Path>,
+        args: &[&OsStr],
+        mut on_chunk: impl FnMut(&[u8]) -> std::io::Result<bool>,
+    ) -> Result<bool, EngineError> {
         let not_found = |e: std::io::Error| {
             EngineError::GitNotFound(msg!(
                 "engine-git-spawn",
@@ -301,7 +324,7 @@ impl Git {
                 error = e
             ))
         };
-        let mut child = self.command(dir, args, &[]).spawn().map_err(not_found)?;
+        let mut child = self.command(dir, &[], args).spawn().map_err(not_found)?;
         let mut stdout = child
             .stdout
             .take()
@@ -316,28 +339,60 @@ impl Git {
             let _ = stderr.read_to_end(&mut buf);
             buf
         });
-        let mut head = Vec::new();
-        let read = (&mut stdout).take(limit).read_to_end(&mut head);
-        let cut = head.len() as u64 >= limit;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut stopped: Option<std::io::Result<()>> = None;
+        let mut read_error = None;
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => match on_chunk(&buf[..n]) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        stopped = Some(Ok(()));
+                        break;
+                    }
+                    Err(e) => {
+                        stopped = Some(Err(e));
+                        break;
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    read_error = Some(e);
+                    break;
+                }
+            }
+        }
         drop(stdout);
-        if cut {
+        if stopped.is_some() {
             let _ = child.kill();
         }
         let status = child.wait().map_err(not_found)?;
         let stderr = errors.join().unwrap_or_default();
-        if cut {
-            return Ok(head);
+        match stopped {
+            Some(Ok(())) => return Ok(false),
+            Some(Err(e)) => {
+                return Err(EngineError::NotAllowed(msg!("engine-io-error", error = e)));
+            }
+            None => {}
         }
-        read.map_err(not_found)?;
+        if let Some(e) = read_error {
+            return Err(not_found(e));
+        }
         if !status.success() {
             let output = Output {
                 status,
                 stdout: Vec::new(),
                 stderr,
             };
-            return Err(failure(args, &output));
+            let text: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let text: Vec<&str> = text.iter().map(String::as_str).collect();
+            return Err(failure(&text, &output));
         }
-        Ok(head)
+        Ok(true)
     }
 
     /// Runs git and returns stdout; a non-zero exit code gives

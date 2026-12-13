@@ -167,6 +167,7 @@ pub(super) fn file_restore(
 ) -> Out {
     const ID: &str = "file.restore";
     let path = check_path(ID, path)?;
+    crate::check_restore_path(&path)?;
     let repo = s.repo_mut()?;
     let rev = commit(&*repo, &rev)?;
     let plan = repo.restore_file_plan(&path, &rev)?;

@@ -444,3 +444,79 @@ fn the_backup_holds_the_old_bytes() {
             .contains("unstaged change")
     );
 }
+
+/// A commit `other` (child of HEAD) where `docs` is a file.
+fn with_docs_file(repo: &mut MemoryBackend) -> project_domain::Oid {
+    use project_domain::{ChangedFile, Commit, Signature};
+    let id = oid(99);
+    let blob = oid(9_900);
+    repo.set_blob(blob, "docs as a file\n");
+    let sig = Signature {
+        name: "Ada".into(),
+        email: "ada@example.com".into(),
+        time: 1_800_000_000,
+        offset_min: 0,
+    };
+    repo.insert_commit(Commit {
+        id,
+        parents: vec![oid(12)],
+        author: sig.clone(),
+        committer: sig,
+        summary: "docs file".into(),
+        body: String::new(),
+    });
+    repo.set_changes(
+        id,
+        vec![ChangedFile {
+            path: "docs".into(),
+            change: Change::Added,
+            original: None,
+            score: None,
+            old_mode: 0,
+            new_mode: 0o100644,
+            old_oid: oid(0),
+            new_oid: blob,
+        }],
+    );
+    id
+}
+
+/// As on the `CliBackend`, only files on disk under the path are in the way: index entries
+/// whose files are gone are not.
+#[test]
+fn a_folder_is_in_the_way_only_with_files_on_disk() {
+    let mut repo = MemoryBackend::sample();
+    let other = with_docs_file(&mut repo);
+    // `docs/guide.md` is staged and on disk.
+    match repo.restore_file_plan(&"docs".into(), &other) {
+        Err(EngineError::NotAllowed(m)) => assert_eq!(m.key(), "engine-discard-in-the-way-git"),
+        other => panic!("{other:?}"),
+    }
+    // Deleted from the worktree, still in the index.
+    let mut entries = repo.status().unwrap().entries;
+    for e in &mut entries {
+        if e.path == "docs/guide.md".into() {
+            e.worktree = Change::Deleted;
+        }
+    }
+    repo.set_entries(entries);
+    let plan = repo.restore_file_plan(&"docs".into(), &other).unwrap();
+    assert_eq!(plan.local, LocalState::Absent);
+}
+
+#[test]
+fn restore_refuses_paths_inside_git_folders() {
+    let (r, mut s) = open();
+    for path in [".git/config", "sub/.GIT/hooks/pre-commit", ".git./x"] {
+        match r.run(
+            "file.restore",
+            &mut s,
+            json!({ "path": path, "rev": "HEAD", "confirm": true }),
+        ) {
+            Err(EngineError::InvalidParams { reason, .. }) => {
+                assert_eq!(reason.key(), "engine-file-restore-git-dir", "{path}");
+            }
+            other => panic!("{path}: {other:?}"),
+        }
+    }
+}

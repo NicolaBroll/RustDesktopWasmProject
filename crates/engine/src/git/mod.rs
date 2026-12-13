@@ -165,9 +165,9 @@ pub use submodule::{
 pub use tag::{TAGS_PREFIX, check_new_tag_name, check_tag_name, tag_ref};
 pub use tree::{
     DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,
-    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_same_restore_plan, is_binary, is_lfs_pointer,
-    not_a_file, restore_confirm, restore_local_state, restore_source, restore_submodule_here,
-    sort_tree, tree_missing, tree_not_a_folder,
+    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_restore_path, check_same_restore_plan, is_binary,
+    is_lfs_pointer, not_a_file, restore_confirm, restore_local_state, restore_source,
+    restore_submodule_here, sort_tree, tree_missing, tree_not_a_folder,
 };
 pub use worktree::{
     WORKTREE_BACKUP_KIND, WorktreeAdd, WorktreeAdded, WorktreeContents, WorktreeInfo,
@@ -529,7 +529,7 @@ pub trait GitIndex {
     fn restore_ignore(&mut self, request: &IgnoreRestore) -> Result<RestoreOutcome, EngineError>;
 
     /// What `file.restore` of `path` from commit `rev` would do now: the file at `rev`
-    /// ([`restore_source`]: missing, a folder or a submodule are refused) and the
+    /// ([`restore_source`]: inside `.git`, missing, a folder or a submodule are refused) and the
     /// [`LocalState`] of the worktree ([`restore_local_state`]: operation in progress, unmerged
     /// path, submodule at the path are refused; `CliBackend` also refuses a path flagged
     /// `--assume-unchanged`/`--skip-worktree` and anything that is not a real folder on the
@@ -538,7 +538,7 @@ pub trait GitIndex {
     -> Result<FileRestorePlan, EngineError>;
 
     /// Writes the file of `plan` as it is at `plan.rev` in the **worktree only** (`file.restore`,
-    /// checkout filters applied; the index is not touched). The plan is computed again first:
+    /// checkout filters applied, atomically: never deleted first; the index is not touched). The plan is computed again first:
     /// if it differs from `plan` (the confirmed one), [`EngineError::NotAllowed`] and nothing
     /// changes. If [`LocalState::needs_backup`], the exact bytes and mode on disk are saved
     /// first in a commit held by a new ref `refs/project/backup/discard-...`; if that fails, or

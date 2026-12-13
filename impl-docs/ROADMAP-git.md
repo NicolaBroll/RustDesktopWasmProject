@@ -1359,8 +1359,8 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
 - **Done:** engine (`a2ec6f0`): `repo.tree` (`Read`, one folder level via `ls-tree -z --long`,
   folders first, names as bytes), `file.show` (`Read`, the blob as stored via `cat-file`, 1 MiB by
   default and 16 MiB at most read from git, `binary` by git's NUL check, `lossy` for non-UTF-8,
-  `lfs_pointer`) and `file.restore` (`Write`, `git restore --source=<id> --worktree`, index
-  untouched, checkout filters applied; modified, untracked and ignored files and bytes git would
+  `lfs_pointer`) and `file.restore` (`Write`, worktree only, index untouched, checkout filters
+  applied; modified, untracked and ignored files and bytes git would
   not write back saved first in `refs/project/backup/discard-...`, no backup no write; refused
   for a path missing, a folder or a submodule at `rev`, unmerged, an operation in progress, a
   submodule in the worktree, `--assume-unchanged`/`--skip-worktree`, something in the way; not
@@ -1387,7 +1387,12 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   `the_commit_menu_browses_the_files_of_a_commit_and_opens_them_read_only` and
   `a_file_is_restored_as_in_a_commit_or_before_it_after_the_confirmation`; checked on Xvfb at
   1200x760 and 760x520, English and Italian (`target/shots/s69-*.png`). `safety-reviewer`
-  review: pending.
+  review: nothing blocking; fixed: the file is no longer deleted before `git restore` (atomic
+  write of the `cat-file --filters` bytes, temp file and rename), `index.lock` refused before the
+  backup, the plan reads no file into memory (sizes, `hash-object` of the path, streamed
+  comparisons) and runs checkout filters only where an attribute or `core.autocrlf` applies,
+  `core.symlinks=false`/`core.fileMode=false` followed as git does, paths inside `.git` refused
+  (`engine-file-restore-git-dir`), `MemoryBackend` in-the-way check aligned, docs and wording.
 
 ### S70 — Bisect
 - [ ] **Agent:** `git-engine`, then `egui-ui`; `git-scenarios`; `safety-reviewer`

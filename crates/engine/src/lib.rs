@@ -120,9 +120,9 @@ pub use git::{
 };
 pub use git::{
     DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,
-    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_same_restore_plan, is_binary, is_lfs_pointer,
-    not_a_file, restore_confirm, restore_local_state, restore_source, restore_submodule_here,
-    sort_tree, tree_missing, tree_not_a_folder,
+    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_restore_path, check_same_restore_plan, is_binary,
+    is_lfs_pointer, not_a_file, restore_confirm, restore_local_state, restore_source,
+    restore_submodule_here, sort_tree, tree_missing, tree_not_a_folder,
 };
 pub use git::{
     INDEX_NOT_RESTORED, STASH_REF, StashApplied, StashApply, StashDrop, StashDropped, StashEntry,

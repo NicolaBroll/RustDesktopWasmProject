@@ -280,12 +280,36 @@ pub struct FileRestoreOutcome {
     pub warnings: Vec<Message>,
 }
 
-/// The source of `file.restore`: the entry of `path` at `rev` must be a file or a link.
+/// `file.restore` never writes inside a `.git` folder: a component `.git` in any case, also
+/// with trailing dots or spaces (which Windows drops) or as the short name `git~1`, as git's
+/// own `verify_path` refuses when it checks out a tree. A crafted commit could otherwise
+/// overwrite the repository's configuration or hooks.
+pub fn check_restore_path(path: &RepoPath) -> Result<(), EngineError> {
+    let inside_git = path.as_bytes().split(|&b| b == b'/').any(|component| {
+        let end = component
+            .iter()
+            .rposition(|&b| b != b'.' && b != b' ')
+            .map_or(0, |i| i + 1);
+        let name = &component[..end];
+        name.eq_ignore_ascii_case(b".git") || name.eq_ignore_ascii_case(b"git~1")
+    });
+    if !inside_git {
+        return Ok(());
+    }
+    Err(EngineError::InvalidParams {
+        id: "file.restore",
+        reason: msg!("engine-file-restore-git-dir", path = path),
+    })
+}
+
+/// The source of `file.restore`: the path must not be inside `.git` ([`check_restore_path`])
+/// and its entry at `rev` must be a file or a link.
 pub fn restore_source(
     path: &RepoPath,
     rev: &Oid,
     entry: Option<TreeEntry>,
 ) -> Result<TreeEntry, EngineError> {
+    check_restore_path(path)?;
     let entry = entry.ok_or_else(|| tree_missing("file.restore", path, rev))?;
     match entry.kind {
         TreeKind::File | TreeKind::Symlink => Ok(entry),
@@ -386,6 +410,23 @@ mod tests {
             Some(size),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn git_folders_are_refused() {
+        for bad in [
+            ".git",
+            ".git/config",
+            "a/.GIT/hooks/x",
+            ".git./x",
+            ".git ./x",
+            "GIT~1/config",
+        ] {
+            assert!(check_restore_path(&bad.into()).is_err(), "{bad}");
+        }
+        for good in [".gitignore", "a/.github/x", "git/x", ".git-x", "x.git"] {
+            assert!(check_restore_path(&good.into()).is_ok(), "{good}");
+        }
     }
 
     #[test]

@@ -32,6 +32,14 @@ All notable changes to BinariGit. The format follows
   clean up after a confirmation that says what is lost for good (backups that Undo or Redo may
   still need are kept). New commands `backup.list` and `backup.delete`; `stash.apply` takes
   `"rev"`, the id of a stash-shaped backup.
+- Files of a commit: "Browse the files of this commit" in the commit menu (or "All files" above
+  the changed files) shows every file of the commit as a tree in the details panel; a file
+  opens read-only with line numbers and code colours (binary files, files over 1 MiB and Git LFS
+  pointers say so), with "Blame" and "File history" on it. "Restore this version…" and "Restore
+  the version before this commit…", in the menu of a commit's files and of a file's history,
+  write that version of the file in the working tree (the index does not change) after a
+  confirmation that says whether local changes are first saved in a backup. New commands
+  `repo.tree`, `file.show` and `file.restore`.
 
 ## [0.12.0] - 2026-11-19
 

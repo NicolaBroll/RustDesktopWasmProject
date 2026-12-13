@@ -2718,3 +2718,247 @@ fn the_backups_view_lists_recovers_and_deletes() {
     screen.key(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!screen.repo().backups.is_open());
 }
+
+/// The sample with a commit on `main` that adds a folder, a binary file and a text file larger
+/// than what `file.show` reads (S69).
+fn with_files() -> MemoryBackend {
+    use project_engine::GitRead;
+    let mut repo = MemoryBackend::sample();
+    let head = repo.head().unwrap().target().unwrap();
+    let added = |path: &str, blob: Oid| ChangedFile {
+        path: RepoPath::from(path),
+        change: Change::Added,
+        original: None,
+        score: None,
+        old_mode: 0,
+        new_mode: 0o100644,
+        old_oid: Oid::from_bytes([0; Oid::LEN]),
+        new_oid: blob,
+    };
+    repo.set_blob(oid(901), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec());
+    let line = "the same line of a large text file, again and again\n";
+    repo.set_blob(oid(902), line.repeat(1_600_000 / line.len() + 1));
+    repo.insert_commit(Commit {
+        id: oid(900),
+        parents: vec![head],
+        author: sig(900),
+        committer: sig(900),
+        summary: "Add the assets".into(),
+        body: String::new(),
+    });
+    repo.set_changes(
+        oid(900),
+        vec![
+            added("assets/logo.png", oid(901)),
+            added("assets/big.txt", oid(902)),
+        ],
+    );
+    repo.set_branch("main", oid(900));
+    repo
+}
+
+#[test]
+fn the_commit_menu_browses_the_files_of_a_commit_and_opens_them_read_only() {
+    use crate::file::{Action as F, Mode};
+    use crate::tree::Action as T;
+    let mut screen = Screen::open(with_files());
+    let painted = screen.act(A::Select(0));
+    // The row of the list (the details panel has the same summary as its title).
+    let row = painted
+        .iter()
+        .rfind(|p| p.text == "Add the assets")
+        .unwrap()
+        .pos;
+    let menu = screen.click(row + egui::vec2(4.0, 6.0), Secondary);
+    let painted = screen.click_on(&menu, "Browse the files of this commit", Primary);
+    assert_eq!(screen.repo().tree.browse().map(|b| b.rev), Some(oid(900)));
+    // Folders first, then the files; the folders are not read yet.
+    assert_shows(
+        &painted,
+        &[
+            "Changed files",
+            "All files",
+            "assets",
+            "src",
+            "README.md",
+            "Cargo.toml",
+        ],
+    );
+    assert!(!painted.iter().any(|p| p.text == "logo.png"));
+
+    // A folder opens in place.
+    let painted = screen.click_on(&painted, "assets", Primary);
+    assert_shows(&painted, &["big.txt", "logo.png", "16 bytes", "1.5 MB"]);
+    let painted = screen.click_on(&painted, "src", Primary);
+    assert_shows(&painted, &["bin", "lib.rs", "panel.rs"]);
+
+    // A binary file: the notice, no text.
+    let painted = screen.click_on(&painted, "logo.png", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "assets/logo.png",
+            "read-only",
+            "Binary file (16 bytes): not shown",
+        ],
+    );
+    // A text file larger than 1 MiB: its start, and the notice.
+    let painted = screen.click_on(&painted, "big.txt", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "Truncated at 1.0 MB: only the start of the file (1.5 MB in all) is shown",
+            "the same line of a large text file",
+        ],
+    );
+    // A text file: its lines with their numbers, Blame and History on it.
+    let painted = screen.click_on(&painted, "README.md", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "README.md",
+            "at commit",
+            "Project documentation.",
+            "Blame",
+            "File history",
+            "Restore this version…",
+        ],
+    );
+    let painted = screen.click_on(&painted, "Blame", Primary);
+    assert_eq!(
+        screen.repo().file.view().map(|v| (v.mode, v.rev)),
+        Some((Mode::Blame, Some(oid(900))))
+    );
+    assert_shows(&painted, &["Project documentation."]);
+    // Closing the blame goes back to the file.
+    screen.shows(A::File(F::Close), &["at commit", "Project documentation."]);
+    let painted = screen.frames(1);
+    screen.click_on(&painted, "File history", Primary);
+    assert_eq!(
+        screen.repo().file.view().map(|v| v.mode),
+        Some(Mode::History)
+    );
+    screen.act(A::File(F::Close));
+
+    // Esc closes the file, the tree stays; "Changed files" goes back to the list.
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(screen.repo().tree.file().is_none());
+    let painted = screen.frames(2);
+    assert!(screen.repo().tree.browse().is_some());
+    let painted = screen.click_on(&painted, "Changed files", Primary);
+    assert!(screen.repo().tree.browse().is_none());
+    assert_shows(&painted, &["2 files changed"]);
+    // Browsing again from the switch, then another commit: the tree closes.
+    screen.act(A::Tree(T::Browse(oid(900))));
+    assert!(screen.repo().tree.browse().is_some());
+    screen.act(A::Select(1));
+    assert!(screen.repo().tree.browse().is_none());
+}
+
+#[test]
+fn a_file_is_restored_as_in_a_commit_or_before_it_after_the_confirmation() {
+    use crate::restore::{Action as R, before_version, this_version};
+    let mut screen = sample();
+    let lib = RepoPath::from("src/lib.rs");
+    let head = screen.repo().head.target().unwrap();
+    // The menu of a file the commit added: both entries, the one before it off.
+    let painted = screen.act(A::Select(0));
+    let row = painted
+        .iter()
+        .find(|p| p.text.contains("panel.rs"))
+        .expect("panel.rs in the changed files")
+        .clone();
+    let menu = screen.click(row.pos + egui::vec2(4.0, 6.0), Secondary);
+    assert_shows(
+        &menu,
+        &[
+            "Restore this version…",
+            "Restore the version before this commit…",
+        ],
+    );
+    screen.click_on(&menu, "Restore the version before this commit…", Primary);
+    assert!(
+        screen.repo().restore.dialog().is_none(),
+        "off: nothing asked"
+    );
+    screen.click(ELSEWHERE, Primary);
+
+    // This version, over local changes: the engine's text says a backup is saved first.
+    let target = this_version(head, &lib, Change::Modified, false).unwrap();
+    screen.shows(
+        A::Restore(R::Start(target)),
+        &[
+            "Restore src/lib.rs as it is in commit",
+            "local changes will first be saved in a backup",
+            "The index does not change",
+            "Restore",
+            "Cancel",
+        ],
+    );
+    // Cancel has the focus: Enter does not restore.
+    screen.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(screen.repo().restore.dialog().is_none());
+    assert!(screen.repo().stage.unstaged.iter().any(|i| i.path == lib));
+    let target = this_version(head, &lib, Change::Modified, false).unwrap();
+    screen.act(A::Restore(R::Start(target)));
+    screen.act(A::Restore(R::Confirm));
+    let status = status_line(&screen);
+    assert!(
+        status.contains("src/lib.rs restored as it is in commit"),
+        "{status}"
+    );
+    assert!(status.contains("refs/project/backup/discard-1"), "{status}");
+    assert!(!screen.repo().stage.unstaged.iter().any(|i| i.path == lib));
+
+    // The version before the commit, over a clean file: nothing to save.
+    let parent = screen
+        .repo()
+        .head_commit()
+        .unwrap()
+        .parents
+        .first()
+        .copied();
+    let target = before_version(head, parent, &lib, None, Change::Modified, false).unwrap();
+    screen.shows(
+        A::Restore(R::Start(target)),
+        &["as it was before commit", "nothing is lost"],
+    );
+    screen.act(A::Restore(R::Confirm));
+    let status = status_line(&screen);
+    assert!(
+        status.contains("restored as it was before commit"),
+        "{status}"
+    );
+    assert!(!status.contains("Backup"), "{status}");
+
+    // A path that is not in the commit: the engine's refusal, in the dialog.
+    let target = this_version(head, &RepoPath::from("nope.txt"), Change::Modified, false).unwrap();
+    screen.shows(
+        A::Restore(R::Start(target)),
+        &["Nothing written:", "does not exist in commit", "Close"],
+    );
+    screen.act(A::Restore(R::Cancel));
+    assert!(!screen.repo().modal_open());
+
+    // In the history of a file too.
+    screen.act(A::File(crate::file::Action::Open {
+        path: lib,
+        rev: None,
+        mode: crate::file::Mode::History,
+    }));
+    let painted = screen.frames(2);
+    // The entry of the history (the details panel has the same summary as its title).
+    let entry = painted
+        .iter()
+        .rfind(|p| p.text == "Commit panel")
+        .unwrap()
+        .pos;
+    let menu = screen.click(entry + egui::vec2(4.0, 6.0), Secondary);
+    assert_shows(
+        &menu,
+        &[
+            "Restore this version…",
+            "Restore the version before this commit…",
+        ],
+    );
+}

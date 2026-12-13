@@ -484,3 +484,17 @@ empty). Result (`FileContent`):
   drops those last bytes instead (not `lossy`).
 - **`lfs_pointer: true`** when the (whole, at most 1024 bytes) content is a Git LFS pointer
   (`version https://git-lfs.github.com/spec/v1`, `oid sha256:`, `size` lines).
+
+### In the UI
+
+State in `crates/ui/src/tree.rs` (`TreeBox`), drawing in `crates/ui/src/view/tree_view.rs`. The
+commit menu's "Browse the files of this commit", or "All files" above the files of the details
+panel, shows the tree of the commit in place of the changed files ("Changed files" goes back; it
+closes when another commit is shown). The rows are virtualized; the root is asked for when the
+tree opens and a folder the first time it is opened (`repo.tree` with its `path`), what was read
+stays while the tree is on that commit; an answer for a closed tree or another commit is
+discarded and its request cancelled. A file or a link opens read-only in the center with
+`file.show` (default `max_bytes`): line numbers, the code colours of S67 (a background job), and
+a notice for `binary`, `truncated`, `lfs_pointer`, a link (`mode` 120000) and `lossy`; "Blame"
+and "File history" open S34 at that commit, Esc closes the file. "Restore this version…" there and
+in the menus of the changed files and of the history is `file.restore` ([discard.md](discard.md)).

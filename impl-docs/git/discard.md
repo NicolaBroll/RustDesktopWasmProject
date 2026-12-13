@@ -325,3 +325,14 @@ The `MemoryBackend` has no filters, links or executable bits in its worktree: th
 the blob's; a tracked file keeps its status entry recomputed against the index, an untracked one
 becomes (or stays) an untracked entry. Its backups go in `MemoryBackend::line_backups`
 (`refs/project/backup/discard-<n>`), `fail_line_backups` makes them fail.
+
+In the UI (`crates/ui/src/restore.rs`, dialog in `view/tree_view.rs`): "Restore this version…"
+and "Restore the version before this commit…" in the menu of a commit's changed files (details,
+stash and backup panels) and of the entries of a file's history, "Restore this version…" in the
+read-only view of a file of the tree. The version before is sent as the id of the commit's first
+parent (the one the file list compares to), at the old path for a rename; it is off for a file
+the commit added or copied and for a root commit, "this version" for a file the commit deleted;
+both for a submodule. The check without `confirm` opens a red dialog with the engine's
+`ConfirmRequired` text (Cancel focused, Enter never restores); "Restore" resends with
+`"confirm": true`; the status bar names the backup and the status is re-read. A refusal stays in
+the dialog with the engine's reason.

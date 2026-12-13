@@ -48,6 +48,7 @@ mod ref_tree;
 mod refresh;
 mod remotes;
 mod reset;
+mod restore;
 mod running;
 mod search;
 mod settings;
@@ -64,6 +65,7 @@ mod tabs;
 mod test_util;
 mod theme;
 mod tracking;
+mod tree;
 mod view;
 mod word_diff;
 mod worktree;
@@ -182,6 +184,10 @@ enum Action {
     Compare(compare::Action),
     /// The backups view (S68): list, recovery, cleanup.
     Backup(backup::Action),
+    /// The files of a commit (S69): the tree in the details panel, a file read-only.
+    Tree(tree::Action),
+    /// Restoring a file as it is in a commit, or before it (S69).
+    Restore(restore::Action),
 }
 
 /// A step of dragging over the diff rows.
@@ -286,6 +292,10 @@ enum Request {
     Backups(u64),
     /// `backup.delete` (the dialog state is in [`backup::BackupBox`]).
     Backup(u64),
+    /// `repo.tree`/`file.show` with the request number of [`tree::TreeBox`].
+    Tree(u64, u64),
+    /// `file.restore`, without or with `confirm` (the phase is in [`restore::RestoreBox`]).
+    Restore(u64),
 }
 
 /// The repo shown and the data read so far.
@@ -357,6 +367,10 @@ struct RepoView {
     file: file::FileBox,
     /// The backups (`backup.list`), in place of the graph when open (S68).
     backups: backup::BackupBox,
+    /// The files of a commit browsed in the details panel and the file open from it (S69).
+    tree: tree::TreeBox,
+    /// Restoring a file from a commit (S69): check, confirmation, submission.
+    restore: restore::RestoreBox,
     /// The search in the history: field, matches, next/previous.
     search: search::SearchBox,
     /// The order of the failure dialogs waiting: one is shown at a time.
@@ -420,6 +434,8 @@ impl RepoView {
             conflict: ConflictBox::default(),
             file: file::FileBox::default(),
             backups: backup::BackupBox::default(),
+            tree: tree::TreeBox::default(),
+            restore: restore::RestoreBox::default(),
             search: search::SearchBox::default(),
             failures: failure::Queue::default(),
             identity: None,
@@ -489,6 +505,7 @@ impl RepoView {
             || self.reset.modal_open()
             || self.worktrees.modal_open()
             || self.backups.modal_open()
+            || self.restore.modal_open()
     }
 
     /// The commit the details panel is about: the backup shown while the backups view is open,
@@ -730,6 +747,12 @@ impl Tab {
         {
             repo.backups.close();
         }
+        // A diff opened in place of a file of a commit's tree: the file closes.
+        if matches!(action, Action::Diff(diff::Action::Open(_)))
+            && let Some(repo) = &mut self.repo
+        {
+            repo.tree.close_file();
+        }
         match action {
             // The tabs, the folder dialog, clone, settings and credentials belong to `App`.
             Action::Tabs(_) | Action::Clone(_) | Action::Settings(_) | Action::Credentials(_) => {}
@@ -818,6 +841,8 @@ impl Tab {
             Action::Search(action) => self.apply_search(action),
             Action::Compare(action) => self.apply_compare(action),
             Action::Backup(action) => self.apply_backup(action),
+            Action::Tree(action) => self.apply_tree(action),
+            Action::Restore(action) => self.apply_restore(action),
         }
     }
 
@@ -884,6 +909,9 @@ impl Tab {
         }
         if let Some(loaded) = repo.conflict.editor().and_then(conflict::Editor::loaded) {
             colours.extend(&loaded.colours);
+        }
+        if let Some(Ok(doc)) = repo.tree.file().and_then(tree::RevFile::doc) {
+            colours.push(&doc.colours);
         }
         for c in colours {
             self.executor.spawn_view_job(|wake| c.job(move || wake()));
@@ -1004,6 +1032,7 @@ impl Tab {
         }
         let list_in_view = repo.conflict.editor().is_none()
             && repo.file.view().is_none()
+            && repo.tree.file().is_none()
             && !repo.backups.is_open()
             && repo.diff.target().is_none();
         for &command in &pressed.commands {
@@ -1031,6 +1060,13 @@ impl Tab {
                 } else {
                     Action::File(file::Action::Close)
                 });
+            }
+            return;
+        }
+        // A file of a commit's tree: Esc closes it.
+        if repo.tree.file().is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                actions.push(Action::Tree(tree::Action::CloseFile));
             }
             return;
         }
@@ -1399,6 +1435,9 @@ impl Tab {
                 }
             }
             Request::Backup(generation) => self.receive_backup(generation, done),
+            // The tree and the file show their errors in their view.
+            Request::Tree(generation, seq) => self.receive_tree(generation, seq, done),
+            Request::Restore(generation) => self.receive_restore(generation, done),
             // The diff too: errors in its view, old answers discarded.
             Request::Diff(generation, seq) => {
                 let prepared = self
@@ -1631,6 +1670,8 @@ impl Tab {
             | Request::LfsPaths(..)
             | Request::Backups(..)
             | Request::Backup(..)
+            | Request::Tree(..)
+            | Request::Restore(..)
             | Request::Identity => {}
         }
         Ok(())
@@ -1860,6 +1901,9 @@ impl Tab {
         if let Some(pending) = repo.clean.confirm() {
             view::confirm_clean(ctx, pending, actions);
         }
+        if let Some(restore) = repo.restore.dialog() {
+            view::restore_dialog(ctx, restore, actions);
+        }
         if let Some(dialog) = repo.remotes.dialog() {
             let progress = repo
                 .remotes
@@ -1911,7 +1955,9 @@ impl Tab {
     /// frame.
     fn after_actions(&mut self, ctx: &egui::Context) {
         self.close_stale_diff();
+        self.close_stale_tree();
         self.request_details();
+        self.request_tree();
         self.request_compare();
         self.request_file();
         self.request_search(ctx);
@@ -1953,11 +1999,16 @@ fn side_panels(
             } else if let Some(comparison) = repo.compare.view() {
                 view::compare_panel(ui, repo, comparison, repo.diff.target(), actions);
             } else {
+                let files = view::FilesUi {
+                    open: repo.diff.target(),
+                    tree: &repo.tree,
+                    can_write: !writing && !repo.modal_open(),
+                };
                 view::details_panel(
                     ui,
                     repo.list.selected_commit(),
                     repo.details.shown(),
-                    repo.diff.target(),
+                    files,
                     actions,
                 );
             }
@@ -2005,6 +2056,12 @@ fn central_panel(
             if let Some(file) = repo.file.view() {
                 let can_write = !writing && !repo.modal_open();
                 view::file_view(ui, file, repo.diff.pane(), can_write, prefs, actions);
+            }
+        }
+        _ if repo.tree.file().is_some() => {
+            if let Some(file) = repo.tree.file() {
+                let can_write = !writing && !repo.modal_open();
+                view::rev_file_view(ui, file, can_write, prefs.colour, actions);
             }
         }
         Pane::Closed if repo.backups.is_open() => {

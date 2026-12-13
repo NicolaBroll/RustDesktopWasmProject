@@ -310,6 +310,10 @@ pub(crate) fn stash_panel(
                 details.commit.id,
                 &details.files,
                 repo.diff.target(),
+                Some(RestoreFrom {
+                    parent: details.compared_to,
+                    can_write,
+                }),
                 actions,
             );
         }

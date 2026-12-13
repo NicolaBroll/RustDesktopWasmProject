@@ -64,6 +64,9 @@ pub use builtin::stash::{
     StashPushResult,
 };
 pub use builtin::tag::{TagCreateParams, TagCreateResult, TagDeleteParams, TagDeleteResult};
+pub use builtin::tree::{
+    FileRestoreParams, FileRestoreResult, FileShowParams, RepoTreeParams, RepoTreeResult,
+};
 pub use builtin::{
     CommitShowParams, DEFAULT_LOG_LIMIT, DiffCommitParams, DiffParams, DiffRangeParams,
     DiffRangeResult, DiffResult, DiffWithDigests, FileDiffWithDigest, JournalState, RepoLogResult,

@@ -23,9 +23,13 @@ pub(crate) const CLOUD: &str = "\u{E1AA}";
 pub(crate) const FETCH: &str = "\u{E1AC}";
 pub(crate) const COPY: &str = "\u{E1CA}";
 pub(crate) const MORE: &str = "\u{E1FE}";
+pub(crate) const FILE: &str = "\u{E230}";
 pub(crate) const FOLDER: &str = "\u{E24A}";
+pub(crate) const FOLDER_OPEN: &str = "\u{E256}";
 pub(crate) const BRANCH: &str = "\u{E278}";
+pub(crate) const LINK: &str = "\u{E2E6}";
 pub(crate) const SEARCH: &str = "\u{E30C}";
+pub(crate) const PACKAGE: &str = "\u{E390}";
 pub(crate) const PLUS: &str = "\u{E3D4}";
 pub(crate) const STOP: &str = "\u{E46E}";
 pub(crate) const TAG: &str = "\u{E478}";
@@ -49,9 +53,13 @@ const ALL: &[&str] = &[
     FETCH,
     COPY,
     MORE,
+    FILE,
     FOLDER,
+    FOLDER_OPEN,
     BRANCH,
+    LINK,
     SEARCH,
+    PACKAGE,
     PLUS,
     STOP,
     TAG,

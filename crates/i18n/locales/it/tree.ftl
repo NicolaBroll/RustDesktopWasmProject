@@ -1,0 +1,30 @@
+# I file di un commit (tree.rs, view/tree_view.rs): l'albero nel pannello dei dettagli, un file in sola lettura.
+
+tree-browse = Sfoglia i file di questo commit
+tree-browse-hint = Tutti i file del commit { $id } nel pannello a destra, al posto dei file cambiati
+tree-tab-changes = File cambiati
+tree-tab-changes-hint = I file cambiati da questo commit
+tree-tab-all = Tutti i file
+tree-tab-all-hint = Tutti i file del commit { $id }, ad albero: un file si apre in sola lettura
+tree-loading = Caricamento…
+tree-empty = Nessun file
+tree-failed = Questa cartella non si legge
+tree-retry = Riprova
+tree-kind-dir = cartella
+tree-kind-file = file
+tree-kind-symlink = link simbolico
+tree-kind-submodule = submodule
+tree-dir-hint = { $path }: clic per aprire o chiudere la cartella
+tree-file-hint = { $path } ({ $kind }): clic per aprirlo in sola lettura; clic destro per blame, cronologia e ripristino
+tree-submodule-hint = Submodule { $path } al commit { $id }: i suoi file sono in un altro repository
+tree-open = Apri
+tree-file-loading = Lettura del file…
+tree-file-close = < Grafo
+tree-file-close-hint = Chiudi il file e torna al grafo (Esc)
+tree-file-at = al commit { $id }, in sola lettura
+tree-file-binary = File binario ({ $size }): non mostrato
+tree-file-empty = File vuoto
+tree-file-truncated = Troncato a { $shown }: si vede solo l'inizio del file ({ $size } in tutto)
+tree-file-lfs = Puntatore Git LFS: il file vero è in Git LFS e non viene scaricato, questo è il puntatore che git conserva
+tree-file-link = Link simbolico: il testo è la sua destinazione
+tree-file-lossy = Non è UTF-8 valido: i byte che non lo sono appaiono come �

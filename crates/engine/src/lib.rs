@@ -64,6 +64,9 @@ pub use builtin::stash::{
     StashPushResult,
 };
 pub use builtin::tag::{TagCreateParams, TagCreateResult, TagDeleteParams, TagDeleteResult};
+pub use builtin::tree::{
+    FileRestoreParams, FileRestoreResult, FileShowParams, RepoTreeParams, RepoTreeResult,
+};
 pub use builtin::{
     CommitShowParams, DEFAULT_LOG_LIMIT, DiffCommitParams, DiffParams, DiffRangeParams,
     DiffRangeResult, DiffResult, DiffWithDigests, FileDiffWithDigest, JournalState, RepoLogResult,
@@ -114,6 +117,12 @@ pub use git::{
 pub use git::{
     ConflictResolution, ConflictResolved, ConflictVersions, DEFAULT_MARKER_SIZE, VersionText,
     check_conflict, check_digest, marker_size, worktree_digest,
+};
+pub use git::{
+    DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,
+    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_restore_path, check_same_restore_plan, is_binary,
+    is_lfs_pointer, not_a_file, restore_confirm, restore_local_state, restore_source,
+    restore_submodule_here, sort_tree, tree_missing, tree_not_a_folder,
 };
 pub use git::{
     INDEX_NOT_RESTORED, STASH_REF, StashApplied, StashApply, StashDrop, StashDropped, StashEntry,

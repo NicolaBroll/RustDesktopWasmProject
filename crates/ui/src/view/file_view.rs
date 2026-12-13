@@ -425,7 +425,7 @@ fn history(
         .default_size((ui.available_width() * 0.45).clamp(300.0, 560.0))
         .min_size(240.0)
         .max_size(max)
-        .show(ui, |ui| history_list(ui, view, open, actions));
+        .show(ui, |ui| history_list(ui, view, open, can_write, actions));
     match pane {
         Pane::Closed => {
             ui.centered_and_justified(|ui| ui.weak(tr!("file-history-pick")));
@@ -446,6 +446,7 @@ fn history_list(
     ui: &mut Ui,
     view: &FileView,
     open: Option<&DiffTarget>,
+    can_write: bool,
     actions: &mut Vec<Action>,
 ) {
     let history = &view.history;
@@ -523,6 +524,9 @@ fn history_list(
                         actions.push(Action::SelectCommit(entry.commit.id));
                         ui.close();
                     }
+                    ui.separator();
+                    let [this, before] = crate::restore::of_history(entry);
+                    restore_entries(ui, this, before, can_write, actions);
                 });
             }
         });

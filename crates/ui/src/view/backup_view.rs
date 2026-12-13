@@ -311,6 +311,10 @@ pub(crate) fn backup_panel(ui: &mut Ui, repo: &RepoView, writing: bool, actions:
                 id,
                 &details.files,
                 repo.diff.target(),
+                Some(RestoreFrom {
+                    parent: details.compared_to,
+                    can_write,
+                }),
                 actions,
             );
         }

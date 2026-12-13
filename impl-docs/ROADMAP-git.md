@@ -1329,7 +1329,7 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   unreadable record fails list and delete).
 
 ### S69 — Files at a revision: browse, view, restore
-- [ ] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
 - **Goal:** a commit shows only what it changed; there is no way to see the whole tree at that
   point or to get one old file back. Add:
   - `repo.tree {"rev": string, "path"?: path (a folder; without: the root)}` (`Read`): the
@@ -1356,6 +1356,54 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   entries, binary and truncated file, non-UTF-8 name, restore of a clean file, with local
   changes → backup, of a file deleted since, a path absent at `rev` refused, CRLF/filters, git
   2.30) and on the `MemoryBackend`; UI tests; `safety-reviewer` review; CI green.
+- **Done:** engine (`a2ec6f0`): `repo.tree` (`Read`, one folder level via `ls-tree -z --long`,
+  folders first, names as bytes), `file.show` (`Read`, the blob as stored via `cat-file`, 1 MiB by
+  default and 16 MiB at most read from git, `binary` by git's NUL check, `lossy` for non-UTF-8,
+  `lfs_pointer`) and `file.restore` (`Write`, worktree only, index untouched, checkout filters
+  applied; modified, untracked and ignored files and bytes git would
+  not write back saved first in `refs/project/backup/discard-...`, no backup no write; refused
+  for a path missing, a folder or a submodule at `rev`, unmerged, an operation in progress, a
+  submodule in the worktree, `--assume-unchanged`/`--skip-worktree`, something in the way; not
+  journaled), on both backends with integration tests (git 2.30 too) and docs. UI: the commit
+  menu's "Browse the files of this commit" (and "Changed files" | "All files" above the files
+  of the details panel) shows the commit's tree in place of the changed files
+  (`tree.rs`, `view/tree_view.rs`): virtualized rows, folders first, lazy folders (`repo.tree`
+  the first time one opens, kept while the tree is on that commit; stale answers discarded and
+  cancelled), icons for folder/open folder, file, link and submodule (`icons.ttf` rebuilt with
+  four Phosphor glyphs), sizes and the submodule's commit. A file opens read-only in the
+  center (`file.show`): line numbers, the S67 colours in a background job, notices for a binary
+  file, a truncated one (1 MiB), a Git LFS pointer, a link and invalid UTF-8; "Blame", "File
+  history" and "Restore this version…" on it, Esc closes it. "Restore this version…" and
+  "Restore the version before this commit…" (`restore.rs`) in the menu of a commit's changed
+  files (details, stash and backup panels) and of the history's entries: the version before is
+  sent as the first parent's id (the commit the list compares to), at the old path for a
+  rename; off with the reason for a file the commit deleted (this version), added or copied
+  (before), a submodule, a root commit. Flow: `file.restore` without `confirm`, the engine's
+  `ConfirmRequired` text (whether a backup is saved) in a red dialog with Cancel focused and
+  Enter that never restores, then `"confirm": true`; the status bar names the backup and the
+  status is re-read; a refusal stays in the dialog with the engine's reason. The engine exports
+  the `repo.tree`/`file.show`/`file.restore` parameter and result types. Tests: 6 unit tests
+  (`tree_tests.rs`), 4 (`restore_tests.rs`), smoke tests
+  `the_commit_menu_browses_the_files_of_a_commit_and_opens_them_read_only` and
+  `a_file_is_restored_as_in_a_commit_or_before_it_after_the_confirmation`; checked on Xvfb at
+  1200x760 and 760x520, English and Italian (`target/shots/s69-*.png`). `safety-reviewer`
+  review: nothing blocking; fixed: the file is no longer deleted before `git restore` (atomic
+  write of the `cat-file --filters` bytes, temp file and rename), `index.lock` refused before the
+  backup, the plan reads no file into memory (sizes, `hash-object` of the path, streamed
+  comparisons) and runs checkout filters only where an attribute or `core.autocrlf` applies,
+  `core.symlinks=false`/`core.fileMode=false` followed as git does, paths inside `.git` refused
+  (`engine-file-restore-git-dir`), `MemoryBackend` in-the-way check aligned, docs and wording.
+  Re-check of the new write path: one blocker, found by reading and fixed: with the write through
+  `std::fs` instead of `git restore` a name committed elsewhere (`..\..\x.bat`, `C:\x`,
+  `.git::$INDEX_ALLOCATION`, `.g\u{200C}it`) could, on Windows or HFS+, be written outside the
+  repository or into `.git`; now `check_restore_path` ports git's `is_ntfs_dotgit`/`is_hfs_dotgit`
+  and refuses `\`, control characters and (on Windows) `:` on every platform, before any backup,
+  and the backend checks the joined path has only normal components (`engine-file-restore-bad-name`;
+  discard, discard lines, conflict resolution and clean checked: their paths come from the index
+  or from disk, not from a tree). Also fixed: the last check is repeated after the temporary file
+  is written, right before the rename (a slow smudge filter no longer overwrites a save made
+  meanwhile); the stray temporary file after a crash and the attributes a checkout does not keep
+  (setuid/setgid, xattrs, ACLs, hard links) documented in `discard.md`.
 
 ### S70 — Bisect
 - [ ] **Agent:** `git-engine`, then `egui-ui`; `git-scenarios`; `safety-reviewer`

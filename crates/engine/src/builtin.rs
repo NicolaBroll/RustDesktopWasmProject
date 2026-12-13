@@ -27,6 +27,7 @@ pub(crate) mod stage;
 pub(crate) mod stash;
 pub(crate) mod submodule;
 pub(crate) mod tag;
+pub(crate) mod tree;
 pub(crate) mod worktrees;
 
 use crate::{
@@ -178,6 +179,20 @@ impl Registry {
             file::file_log,
         );
         self.add(
+            "repo.tree",
+            "Files and folders of a commit (one folder level)",
+            r#"{"rev": string, "path"?: path (a folder; without: the root)}"#,
+            Read,
+            tree::repo_tree,
+        );
+        self.add(
+            "file.show",
+            "Content of a file at a commit",
+            r#"{"rev": string, "path": path, "max_bytes"?: number (1048576, at most 16777216)}"#,
+            Read,
+            tree::file_show,
+        );
+        self.add(
             "diff.worktree",
             "Diff of the unstaged changes",
             r#"{"path"?: path, "whitespace"?: "show" | "ignore_change" | "ignore_all", "context"?: 0..=100000}"#,
@@ -264,6 +279,13 @@ impl Registry {
             r#"{"paths": [path, ...], "confirm": true}"#,
             Write,
             clean::worktree_clean,
+        );
+        self.add(
+            "file.restore",
+            "Write a file as it was at a commit (worktree only, local changes backed up)",
+            r#"{"path": path, "rev": string, "confirm": true}"#,
+            Write,
+            tree::file_restore,
         );
         self.add(
             "worktree.ignore",
@@ -1269,6 +1291,8 @@ mod tests {
                 "edit.undo",
                 "file.blame",
                 "file.log",
+                "file.restore",
+                "file.show",
                 "index.stage",
                 "index.stage_lines",
                 "index.unstage",
@@ -1302,6 +1326,7 @@ mod tests {
                 "repo.refs",
                 "repo.search",
                 "repo.status",
+                "repo.tree",
                 "revert.abort",
                 "revert.continue",
                 "stash.apply",
@@ -1345,6 +1370,7 @@ mod tests {
                 "conflict.resolve",
                 "edit.redo",
                 "edit.undo",
+                "file.restore",
                 "index.stage",
                 "index.stage_lines",
                 "index.unstage",
@@ -1413,6 +1439,7 @@ mod tests {
             ("diff.worktree", json!({})),
             ("file.blame", json!({ "path": "b.txt" })),
             ("file.log", json!({ "path": "b.txt" })),
+            ("file.show", json!({ "rev": "HEAD", "path": "b.txt" })),
             ("rebase.plan", json!({ "base": "HEAD" })),
             ("remote.list", json!({})),
             ("repo.lfs_paths", json!({ "paths": ["b.txt"] })),
@@ -1422,6 +1449,7 @@ mod tests {
             ("repo.refs", json!({})),
             ("repo.search", json!({ "query": "a" })),
             ("repo.status", json!({})),
+            ("repo.tree", json!({ "rev": "HEAD" })),
             ("stash.list", json!({})),
             ("submodule.list", json!({})),
             ("worktree.list", json!({})),

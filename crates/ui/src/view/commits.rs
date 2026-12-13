@@ -217,6 +217,15 @@ impl CommitMenu<'_> {
             ui.ctx().copy_text(id.to_string());
             ui.close();
         }
+        if ui
+            .button(tr!("tree-browse"))
+            .on_hover_text(tr!("tree-browse-hint", id = id.short()))
+            .clicked()
+        {
+            actions.push(Action::Select(index));
+            actions.push(Action::Tree(crate::tree::Action::Browse(id)));
+            ui.close();
+        }
         ui.separator();
         let button = ui
             .add_enabled(self.can_write, egui::Button::new(tr!("commit-new-branch")))

@@ -167,3 +167,4 @@ engine-commit-graph-disabled = `core.commitGraph` is `false`: git would not read
 engine-commit-graph-shallow = Shallow repository: git neither writes nor reads a commit-graph here, nothing written
 engine-commit-graph-replaced = Replace refs (refs/replace) or grafts: git neither writes nor reads a commit-graph here, nothing written
 engine-busy-upstream = would change the upstream of a branch
+engine-io-error = input/output error: { $error }

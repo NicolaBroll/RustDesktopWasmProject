@@ -52,6 +52,7 @@ mod sync_view;
 mod tab_strip;
 mod title_bar;
 mod top_bar;
+mod tree_view;
 mod worktree_view;
 
 pub(crate) use auto_fetch_view::auto_fetch_notice;
@@ -66,7 +67,7 @@ pub(crate) use confirm::{confirm_amend, confirm_clean, confirm_discard, confirm_
 pub(crate) use conflict_view::conflict_editor;
 pub(crate) use credentials_view::{credential_dialog, credential_field_id};
 use details_view::*;
-pub(crate) use details_view::{details_panel, set_reveal_file};
+pub(crate) use details_view::{FilesUi, details_panel, set_reveal_file};
 use file_view::file_menu_entries;
 pub(crate) use file_view::file_view;
 pub(crate) use file_view::{launch_entries, set_can_launch};
@@ -97,6 +98,8 @@ use top_bar::*;
 pub(crate) use top_bar::{
     RecentRepo, current_branch, repo_name, status_bar, top_bar, undo_enabled, welcome,
 };
+pub(crate) use tree_view::{restore_dialog, rev_file_view};
+use tree_view::{restore_entries, tree_panel};
 use worktree_view::worktree_section;
 pub(crate) use worktree_view::{confirm_worktree_remove, worktree_dialog};
 

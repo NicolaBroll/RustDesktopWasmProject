@@ -159,6 +159,14 @@ cargo run -p project-cli -- --repo . run --cmd 'stash.apply={"rev":"<id of a sta
 cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"refs":[{"ref":"refs/project/backup/amend-1712345678-000000001","id":"<id from backup.list>"}],"confirm":true}'
 cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30}'
 cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30,"confirm":true,"expected":[{"ref":"refs/project/backup/amend-1600000000-000000000","id":"<id>"}]}'
+# reflog (S71): where HEAD or a ref pointed, when and why, newest first, 200 per page ("has_more");
+# "on_a_ref": false marks commits no branch, tag or remote branch holds (lost outside the app)
+cargo run -p project-cli -- --repo . run --cmd repo.reflog --cmd 'repo.reflog={"ref":"main","skip":200,"limit":50}'
+cargo run -p project-cli -- --repo . run --cmd 'repo.reflog={"ref":"origin/main"}' --cmd 'repo.reflog={"ref":"stash"}'
+# recover an entry: a branch at its id, check it out, or move the current branch there
+cargo run -p project-cli -- --repo . run --cmd 'branch.create={"name":"recovered","start":"<id from repo.reflog>"}'
+cargo run -p project-cli -- --repo . run --cmd 'commit.checkout={"rev":"<id from repo.reflog>"}'
+cargo run -p project-cli -- --repo . run --cmd 'branch.reset={"target":"<id from repo.reflog>","mode":"hard","confirm":true}'
 # graph that also includes the commits the stashes were created on
 cargo run -p project-cli -- --repo . run --cmd 'repo.log={"all":true,"stashes":true,"limit":20}'
 # merge of a branch into the active branch (fast-forward or merge commit; undoable with edit.undo)

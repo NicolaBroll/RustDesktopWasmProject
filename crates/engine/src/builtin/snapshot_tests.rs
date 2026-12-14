@@ -286,6 +286,35 @@ fn repo_reads() {
 }
 
 #[test]
+fn reflog_reads() {
+    let mut repo = MemoryBackend::sample();
+    repo.move_branch_outside("main", oid(11), "reset: moving to HEAD~1");
+    let (r, mut s) = opened_with(repo);
+    snap(
+        &r,
+        &mut s,
+        "repo.reflog",
+        "empty",
+        json!({ "ref": "v0.1.0" }),
+    );
+    run(
+        &r,
+        &mut s,
+        "commit.create",
+        json!({ "message": "Add docs" }),
+    );
+    run(&r, &mut s, "branch.create", json!({ "name": "topic" }));
+    snap(&r, &mut s, "repo.reflog", "", json!({}));
+    snap(
+        &r,
+        &mut s,
+        "repo.reflog",
+        "has_more",
+        json!({ "ref": "main", "limit": 1 }),
+    );
+}
+
+#[test]
 fn lfs_reads() {
     let mut repo = MemoryBackend::new();
     repo.set_lfs([RepoPath::from("big.bin")], false);

@@ -19,7 +19,7 @@ use project_domain::{
 use std::collections::BTreeMap;
 
 /// Date of the first commit of an empty repo (14 November 2023), as in the sample repo.
-const START: i64 = 1_700_000_000;
+pub(super) const START: i64 = 1_700_000_000;
 /// Seconds between one commit and the next.
 const STEP: i64 = 60;
 

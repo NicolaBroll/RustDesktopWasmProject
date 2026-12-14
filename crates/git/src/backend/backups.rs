@@ -112,7 +112,7 @@ impl CliBackend {
     }
 
     /// The commits of `ids` **not** reachable from any branch, tag or remote branch.
-    fn not_held(&self, ids: &BTreeSet<Oid>) -> Result<BTreeSet<Oid>, EngineError> {
+    pub(super) fn not_held(&self, ids: &BTreeSet<Oid>) -> Result<BTreeSet<Oid>, EngineError> {
         let hex: Vec<String> = ids.iter().map(Oid::to_string).collect();
         let mut out = BTreeSet::new();
         for chunk in hex.chunks(IDS_PER_CALL) {

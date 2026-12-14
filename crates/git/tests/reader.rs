@@ -50,6 +50,7 @@ fn reads() -> Vec<(&'static str, Value, bool)> {
         ("repo.lfs_status", json!({}), true),
         ("repo.log", json!({}), true),
         ("repo.operation", json!({}), true),
+        ("repo.reflog", json!({}), true),
         ("repo.refs", json!({}), true),
         ("repo.search", json!({ "query": "first" }), true),
         ("repo.status", json!({}), true),

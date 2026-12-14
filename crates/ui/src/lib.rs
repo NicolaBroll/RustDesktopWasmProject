@@ -45,6 +45,7 @@ mod merge_view;
 mod optimize;
 mod rebase;
 mod ref_tree;
+mod reflog;
 mod refresh;
 mod remotes;
 mod reset;
@@ -184,6 +185,8 @@ enum Action {
     Compare(compare::Action),
     /// The backups view (S68): list, recovery, cleanup.
     Backup(backup::Action),
+    /// The reflog view (S71): list, paging, recovery.
+    Reflog(reflog::Action),
     /// The files of a commit (S69): the tree in the details panel, a file read-only.
     Tree(tree::Action),
     /// Restoring a file as it is in a commit, or before it (S69).
@@ -292,6 +295,8 @@ enum Request {
     Backups(u64),
     /// `backup.delete` (the dialog state is in [`backup::BackupBox`]).
     Backup(u64),
+    /// `repo.reflog` with the request number of [`reflog::ReflogBox`].
+    Reflog(u64, u64),
     /// `repo.tree`/`file.show` with the request number of [`tree::TreeBox`].
     Tree(u64, u64),
     /// `file.restore`, without or with `confirm` (the phase is in [`restore::RestoreBox`]).
@@ -367,6 +372,8 @@ struct RepoView {
     file: file::FileBox,
     /// The backups (`backup.list`), in place of the graph when open (S68).
     backups: backup::BackupBox,
+    /// The reflog (`repo.reflog`), in place of the graph when open (S71).
+    reflog: reflog::ReflogBox,
     /// The files of a commit browsed in the details panel and the file open from it (S69).
     tree: tree::TreeBox,
     /// Restoring a file from a commit (S69): check, confirmation, submission.
@@ -434,6 +441,7 @@ impl RepoView {
             conflict: ConflictBox::default(),
             file: file::FileBox::default(),
             backups: backup::BackupBox::default(),
+            reflog: reflog::ReflogBox::default(),
             tree: tree::TreeBox::default(),
             restore: restore::RestoreBox::default(),
             search: search::SearchBox::default(),
@@ -509,11 +517,14 @@ impl RepoView {
     }
 
     /// The commit the details panel is about: the backup shown while the backups view is open,
-    /// else the selected stash (as its commit: the files relative to the base), else the
+    /// the entry shown while the reflog is, else the selected stash (as its commit: the files relative to the base), else the
     /// commit selected in the list.
     fn shown_commit(&self) -> Option<Oid> {
         if self.backups.is_open() {
             return self.backups.shown().map(|b| b.id);
+        }
+        if self.reflog.is_open() {
+            return self.reflog.shown().map(|e| e.id);
         }
         match self.stash.selected() {
             Some(stash) => Some(stash.id),
@@ -731,8 +742,9 @@ impl Tab {
             repo.search.keep();
             // A plain selection goes back from the comparison to one commit.
             repo.compare.close();
-            // And from the backups to the graph.
+            // And from the backups or the reflog to the graph.
             repo.backups.close();
+            repo.reflog.close();
             // Chosen by hand before the first status arrived: it stays.
             repo.first_selection = false;
         }
@@ -746,6 +758,7 @@ impl Tab {
         ) && let Some(repo) = &mut self.repo
         {
             repo.backups.close();
+            repo.reflog.close();
         }
         // A diff opened in place of a file of a commit's tree: the file closes.
         if matches!(action, Action::Diff(diff::Action::Open(_)))
@@ -841,6 +854,7 @@ impl Tab {
             Action::Search(action) => self.apply_search(action),
             Action::Compare(action) => self.apply_compare(action),
             Action::Backup(action) => self.apply_backup(action),
+            Action::Reflog(action) => self.apply_reflog(action),
             Action::Tree(action) => self.apply_tree(action),
             Action::Restore(action) => self.apply_restore(action),
         }
@@ -1034,6 +1048,7 @@ impl Tab {
             && repo.file.view().is_none()
             && repo.tree.file().is_none()
             && !repo.backups.is_open()
+            && !repo.reflog.is_open()
             && repo.diff.target().is_none();
         for &command in &pressed.commands {
             // Ctrl+F: the search field takes the keyboard.
@@ -1075,6 +1090,13 @@ impl Tab {
         if repo.backups.is_open() && repo.diff.target().is_none() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 actions.push(Action::Backup(backup::Action::Close));
+            }
+            return;
+        }
+        // The reflog view: the same.
+        if repo.reflog.is_open() && repo.diff.target().is_none() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                actions.push(Action::Reflog(reflog::Action::Close));
             }
             return;
         }
@@ -1260,9 +1282,11 @@ impl Tab {
         // A write ended while the backups are shown: it may have saved one, or changed what
         // the journal names or what a branch holds (`backup.delete` gives its own list).
         let mut relist = false;
+        let mut wrote = false;
         for done in self.executor.poll() {
             if writing == Some(done.ticket) {
                 writing = None;
+                wrote = true;
                 relist |= done.command != backup::DELETE;
             } else if writing.is_some() {
                 // A read answered beside a write (it does not wait for it) may show the repo
@@ -1276,6 +1300,10 @@ impl Tab {
         }
         if relist {
             self.request_backups(self.generation);
+        }
+        // Any write may have moved a ref: the reflog has new entries.
+        if wrote {
+            self.request_reflog(self.generation);
         }
     }
 
@@ -1435,6 +1463,8 @@ impl Tab {
                 }
             }
             Request::Backup(generation) => self.receive_backup(generation, done),
+            // The reflog has its own error, in its view.
+            Request::Reflog(generation, seq) => self.receive_reflog(generation, seq, done),
             // The tree and the file show their errors in their view.
             Request::Tree(generation, seq) => self.receive_tree(generation, seq, done),
             Request::Restore(generation) => self.receive_restore(generation, done),
@@ -1670,6 +1700,7 @@ impl Tab {
             | Request::LfsPaths(..)
             | Request::Backups(..)
             | Request::Backup(..)
+            | Request::Reflog(..)
             | Request::Tree(..)
             | Request::Restore(..)
             | Request::Identity => {}
@@ -1769,14 +1800,15 @@ impl Tab {
         self.top_panels(ui, writing, &mut actions);
         match &self.repo {
             Some(repo) => {
-                side_panels(ui, repo, &mut draft, writing, &mut actions);
+                let ask_detach = !settings.skip_detach_confirm;
+                side_panels(ui, repo, &mut draft, writing, ask_detach, &mut actions);
                 self.dialogs(&ctx, repo, writing, can_pick, &mut actions);
                 let center = Center {
                     writing,
                     focus_search,
                     diff: settings.diff_prefs(),
                     dates: settings.dates,
-                    ask_detach: !settings.skip_detach_confirm,
+                    ask_detach,
                 };
                 central_panel(ui, repo, &mut self.viewport, center, &mut actions);
             }
@@ -1971,6 +2003,7 @@ fn side_panels(
     repo: &RepoView,
     draft: &mut commit::CommitDraft,
     writing: bool,
+    ask_detach: bool,
     actions: &mut Vec<Action>,
 ) {
     // The center keeps a share of the window: the side panels shrink first, the content wraps;
@@ -1992,6 +2025,8 @@ fn side_panels(
         .show(ui, |ui| {
             if repo.backups.is_open() {
                 view::backup_panel(ui, repo, writing, actions);
+            } else if repo.reflog.is_open() {
+                view::reflog_panel(ui, repo, writing, ask_detach, actions);
             } else if repo.worktree_selected {
                 view::stage_panel(ui, repo, draft, writing, actions);
             } else if let Some(stash) = repo.stash.selected() {
@@ -2068,6 +2103,9 @@ fn central_panel(
             let can_write = !writing && !repo.modal_open();
             view::backups_view(ui, repo, can_write, dates, actions);
         }
+        Pane::Closed if repo.reflog.is_open() => {
+            view::reflog_view(ui, repo, dates, actions);
+        }
         Pane::Closed => {
             let list = view::ListOptions {
                 writing,
@@ -2083,6 +2121,8 @@ fn central_panel(
                 can_write: !writing && !repo.modal_open(),
                 back: if repo.backups.is_open() {
                     diff_view::Back::Backups
+                } else if repo.reflog.is_open() {
+                    diff_view::Back::Reflog
                 } else {
                     diff_view::Back::Graph
                 },

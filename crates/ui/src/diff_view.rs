@@ -28,6 +28,8 @@ pub(crate) enum Back {
     Graph,
     /// "< Backups" (S68).
     Backups,
+    /// "< Reflog" (S71).
+    Reflog,
 }
 
 /// What the view needs for the row selection.
@@ -177,6 +179,7 @@ fn toolbar(
             Back::None => None,
             Back::Graph => Some((tr!("diff-back"), tr!("diff-back-hint"))),
             Back::Backups => Some((tr!("diff-back-backups"), tr!("diff-back-backups-hint"))),
+            Back::Reflog => Some((tr!("diff-back-reflog"), tr!("diff-back-reflog-hint"))),
         };
         if let Some((label, hint)) = labels {
             if ui.button(label).on_hover_text(hint).clicked() {

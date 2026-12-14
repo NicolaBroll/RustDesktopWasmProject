@@ -2962,3 +2962,170 @@ fn a_file_is_restored_as_in_a_commit_or_before_it_after_the_confirmation() {
         ],
     );
 }
+
+/// The sample after commands run from the terminal: `main` went back to the tag, got commit 12
+/// and was reset to 11 (`git reset --hard HEAD~1`), so commit 12 is held by no ref; and
+/// `feature/graph` went to 8 and back.
+fn reflog_sample() -> MemoryBackend {
+    let mut repo = MemoryBackend::sample();
+    repo.move_branch_outside("main", oid(10), "reset: moving to v0.1.0");
+    repo.move_branch_outside("main", oid(12), "commit: Commit panel");
+    repo.move_branch_outside("main", oid(11), "reset: moving to HEAD~1");
+    repo.move_branch_outside("feature/graph", oid(8), "reset: moving to HEAD~1");
+    repo.move_branch_outside("feature/graph", oid(9), "pull: Fast-forward");
+    repo
+}
+
+#[test]
+fn the_reflog_view_lists_and_recovers_a_lost_commit() {
+    use crate::reflog::Action as R;
+    let mut screen = Screen::open(reflog_sample());
+    let painted = screen.frames(1);
+
+    // View → "Reflog…": HEAD's, in place of the graph, newest first.
+    let painted = screen.click_on(&painted, "View", Primary);
+    let painted = screen.click_on(&painted, "Reflog…", Primary);
+    assert!(screen.repo().reflog.is_open());
+    assert_shows(
+        &painted,
+        &[
+            "Reflog of HEAD",
+            "3 entries",
+            "reset: moving to HEAD~1",
+            "commit: Commit panel",
+            "HEAD@{1}",
+            "not on any branch",
+            "Select an entry to see its commit",
+        ],
+    );
+    // Only commit 12 is on no ref.
+    let entries = screen.repo().reflog.entries().unwrap();
+    let off: Vec<Oid> = entries
+        .iter()
+        .filter(|e| !e.on_a_ref)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(off, [oid(12)]);
+
+    // The lost commit: its details, files and the three ways back.
+    let painted = screen.click_on(&painted, "commit: Commit panel", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "HEAD@{1}",
+            "No branch holds this commit any more",
+            "Commit panel",
+            "Create a branch here…",
+            "Check out this commit…",
+            "Reset “main” to here…",
+        ],
+    );
+    assert_eq!(screen.repo().shown_commit(), Some(oid(12)));
+    // A file of the commit: the diff in the center, "< Reflog" goes back.
+    let path = match screen.repo().details.shown() {
+        crate::details::Shown::Loaded(details) => details.files[0].path.clone(),
+        _ => panic!("the commit's details are not loaded"),
+    };
+    let painted = screen.act(A::Diff(crate::diff::Action::Open(DiffTarget::commit(
+        oid(12),
+        path,
+    ))));
+    assert_shows(&painted, &["< Reflog"]);
+    let painted = screen.click_on(&painted, "< Reflog", Primary);
+    assert!(screen.repo().reflog.is_open());
+    assert_shows(&painted, &["Reflog of HEAD"]);
+
+    // "Check out this commit…": the detached-HEAD confirmation of the graph's menu.
+    screen.shows(
+        A::Branch(crate::branch::Action::CheckoutCommit {
+            id: oid(12),
+            ask: true,
+        }),
+        &["Check out commit"],
+    );
+    screen.act(A::Branch(crate::branch::Action::CloseDialog));
+
+    // "Reset “main” to here…": the reset dialog, then the branch is back on 12.
+    let painted = screen.frames(1);
+    let painted = screen.click_on(&painted, "Reset “main” to here…", Primary);
+    assert_shows(&painted, &["Reset “main” to", "Reset (mixed)"]);
+    screen.act(A::Reset(crate::reset::Action::Submit));
+    assert_eq!(screen.repo().head.target(), Some(oid(12)));
+    // The list is read again: the reset is the newest entry, the selection follows commit 12.
+    let painted = screen.frames(2);
+    assert_shows(&painted, &["4 entries"]);
+    let entries = screen.repo().reflog.entries().unwrap();
+    assert!(entries[0].message.contains("reset"), "{:?}", entries[0]);
+    assert!(entries.iter().all(|e| e.on_a_ref));
+    let shown = screen.repo().reflog.shown().unwrap();
+    assert_eq!((shown.id, shown.index), (oid(12), 2));
+
+    // "Create a branch here…": the branch dialog at the entry's id, a name proposed.
+    screen.shows(
+        A::Reflog(R::NewBranch),
+        &["recovered-", "The branch starts at commit"],
+    );
+    screen.act(A::Branch(crate::branch::Action::CloseDialog));
+    assert!(screen.repo().reflog.is_open());
+
+    // Esc goes back to the graph.
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.repo().reflog.is_open());
+}
+
+#[test]
+fn a_branch_reflog_from_its_menu_and_the_empty_one() {
+    let mut repo = reflog_sample();
+    repo.set_branch("empty", oid(9));
+    let mut screen = Screen::open(repo);
+    let painted = screen.frames(1);
+    let menu = screen.click_on(&painted, "graph", Secondary);
+    let painted = screen.click_on(&menu, "Show reflog", Primary);
+    assert_eq!(
+        screen.repo().reflog.target(),
+        Some("refs/heads/feature/graph")
+    );
+    assert_shows(
+        &painted,
+        &["Reflog of feature/graph", "2 entries", "pull: Fast-forward"],
+    );
+    // Reset moves only the current branch: off here, with the reason.
+    let painted = screen.click_on(&painted, "pull: Fast-forward", Primary);
+    assert_shows(&painted, &["Reset “feature/graph” to here…"]);
+    let entry = screen.repo().reflog.shown().unwrap();
+    let in_operation = false;
+    let (_, blocked) = crate::reflog::reset_gate(
+        screen.repo().reflog.target(),
+        &screen.repo().head,
+        in_operation,
+    );
+    assert!(blocked.is_some(), "{entry:?}");
+
+    // A branch without a reflog (made in code): the empty message.
+    screen.shows(
+        A::Reflog(crate::reflog::Action::Open(Some(
+            "refs/heads/empty".to_owned(),
+        ))),
+        &["No entries: git keeps no reflog for empty."],
+    );
+}
+
+#[test]
+fn the_reflog_loads_more_entries() {
+    let mut repo = MemoryBackend::sample();
+    for n in 0..205u64 {
+        let target = if n % 2 == 0 { 11 } else { 12 };
+        repo.move_branch_outside("main", oid(target), &format!("reset: moving to {n}"));
+    }
+    let mut screen = Screen::open(repo);
+    screen.shows(
+        A::Reflog(crate::reflog::Action::Open(None)),
+        &["200 entries loaded, more below"],
+    );
+    assert!(screen.repo().reflog.has_more());
+    screen.shows(A::Reflog(crate::reflog::Action::More), &["205 entries"]);
+    let entries = screen.repo().reflog.entries().unwrap();
+    assert_eq!(entries.len(), 205);
+    assert_eq!(entries[204].index, 204);
+    assert!(!screen.repo().reflog.has_more());
+}

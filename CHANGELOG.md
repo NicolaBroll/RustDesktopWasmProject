@@ -40,6 +40,14 @@ All notable changes to BinariGit. The format follows
   write that version of the file in the working tree (the index does not change) after a
   confirmation that says whether local changes are first saved in a backup. New commands
   `repo.tree`, `file.show` and `file.restore`.
+- Reflog: View → "Reflog…" lists every position HEAD took, newest first, also those set from
+  the terminal or by other tools (a `git reset --hard`, a deleted branch); "Show reflog" in a
+  branch's menu shows that branch's. Each entry has what moved the ref (commit, reset,
+  checkout, rebase...), its message, when, and a "not on any branch" mark on commits no branch,
+  tag or remote branch holds any more, which git's garbage collection would remove. The
+  selected entry shows its commit and files; "Create a branch here…", "Check out this commit…"
+  and "Reset «branch» to here…" bring it back. "Load more" reads older entries. New command
+  `repo.reflog`.
 
 ## [0.12.0] - 2026-11-19
 

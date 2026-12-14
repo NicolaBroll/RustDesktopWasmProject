@@ -45,6 +45,7 @@ pub use builtin::rebase::{
     RebaseContinueResult, RebasePlanParams, RebasePlanResult, RebasePlanStep, RebaseStartParams,
     RebaseStartResult,
 };
+pub use builtin::reflog::RepoReflogParams;
 pub use builtin::remote::{RefUpdate, RemoteFetchParams, RemoteFetchResult};
 pub use builtin::remote_branch::{RemoteDeleteBranchParams, RemoteDeleteBranchResult};
 pub use builtin::remote_tag::{
@@ -117,6 +118,10 @@ pub use git::{
 pub use git::{
     ConflictResolution, ConflictResolved, ConflictVersions, DEFAULT_MARKER_SIZE, VersionText,
     check_conflict, check_digest, marker_size, worktree_digest,
+};
+pub use git::{
+    DEFAULT_REFLOG_LIMIT, RawReflogEntry, ReflogAction, ReflogEntry, ReflogPage, ReflogQuery,
+    check_reflog_name, reflog_action, reflog_page,
 };
 pub use git::{
     DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,

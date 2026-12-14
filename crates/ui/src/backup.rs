@@ -546,6 +546,7 @@ impl Tab {
                 repo.compare.close();
                 repo.stash.select(None);
                 repo.worktree_selected = false;
+                repo.reflog.close();
                 repo.backups.open();
                 self.request_backups(generation);
             }

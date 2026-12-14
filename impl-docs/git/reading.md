@@ -498,3 +498,94 @@ discarded and its request cancelled. A file or a link opens read-only in the cen
 a notice for `binary`, `truncated`, `lfs_pointer`, a link (`mode` 120000) and `lossy`; "Blame"
 and "File history" open S34 at that commit, Esc closes the file. "Restore this version…" there and
 in the menus of the changed files and of the history is `file.restore` ([discard.md](discard.md)).
+
+## Reflog (S71)
+
+Types, the action, the name check and the page assembly shared by the backends in
+`crates/engine/src/git/reflog.rs`; command in `crates/engine/src/builtin/reflog.rs`;
+`CliBackend` in `crates/git/src/backend/reflog.rs`; `MemoryBackend` in
+`crates/engine/src/git/memory/reflog.rs`. A read (`Access::Read`, runs on a `Session::reader`).
+It finds commits lost **outside** the app's journal: a `git reset --hard` from the terminal, a
+branch deleted by another tool. There is no write: recovery uses the existing commands with the
+entry's `id`: `branch.create {"name", "start": <id>}`, `commit.checkout {"rev": <id>}`,
+`branch.reset {"target": <id>, "mode": "soft" | "mixed" | "hard", "confirm"?, "expected"?}`.
+
+### `repo.reflog`
+
+Parameters: `{"ref"?, "skip"?, "limit"?}`. `ref` is `HEAD` (the default), a full name
+(`refs/heads/main`) or a short one, looked up as `refs/heads/<n>`, `refs/remotes/<n>`,
+`refs/tags/<n>`, `refs/<n>` (`stash`) in that order: **a branch wins over a tag** with the same
+name (git's own order puts tags first; the UI asks by branch name). Not a revision: `HEAD~1`,
+`main@{2}`, `a..b`, anything starting with `-` → `InvalidParams` (`engine-reflog-name`); a name no
+ref has → `UnknownRev` (also a deleted branch: git deletes its reflog with it). `skip` counts the
+entries listed before the page, `limit` defaults to 200 (`DEFAULT_REFLOG_LIMIT`). Result
+(`ReflogPage`) — an object rather than the bare array of the roadmap sketch, like `stash.list`
+and `backup.list`, to carry the paging:
+
+```json
+{"ref": "HEAD" | full name,
+ "entries": [{"selector": "HEAD@{3}", "index": 3, "id": oid, "previous": oid | null,
+              "date": unix seconds, "action": string, "message": string, "subject": string,
+              "on_a_ref": bool}],
+ "has_more": bool}
+```
+
+- **Newest first.** `selector` is `<full name>@{<index>}` (`HEAD@{3}`, `refs/heads/main@{0}`), a
+  rev git accepts as it is; `index` the number in it.
+- **Empty, not an error**, for a ref without a reflog (a tag, with git's default
+  `core.logAllRefUpdates`; any ref whose reflog was deleted), for an unborn HEAD (also on an
+  orphan branch whose HEAD reflog still has entries: `git log -g HEAD` refuses it) and past the
+  last entry.
+- **`date`** is when the ref moved (the entry's time, git's committer date of the command), not
+  the commit's date: Unix seconds, like the other dates of the results.
+- **`message`** is the reflog message as git keeps it (one line: git writes only the first line
+  of a commit message and turns newlines into spaces); **`subject`** the subject of commit `id`.
+- **`previous`** is the value before the entry. `git log -g` does not print the old value, so it
+  is the `id` of the next older entry when that is `index + 1`; `null` for the oldest entry (the
+  ref was created, or older entries expired) and when git leaves the entry before out (its value
+  is not a commit: an annotated tag object in a tag's reflog, an object pruned). After `git reflog
+  expire` removed entries in the middle (`gc`, entries older than 30 days on no ref), `previous`
+  is the next **kept** entry's value. The page reads one entry past its end for this (and for
+  `has_more`).
+- **`action`** (`ReflogAction`, a stable set; JSON kebab-case) from the start of the message: the
+  word up to the first `:`, space or `(`, without case, after dropping the app's own `project: `
+  prefix (`GIT_REFLOG_ACTION=project: <id>` and `update-ref -m`):
+  `commit` (`commit:`, `commit (initial):`), `amend` (`commit (amend):`), `merge` (`merge <x>:`,
+  `commit (merge):`, `merge.start`), `checkout` (`checkout:`, also `git switch`), `reset`
+  (`reset:`, `project: reset (<mode>) to`), `rebase` (`rebase (start|pick|finish|abort)`, `rebase
+  -i`, `rebase.start`), `pull` (`pull:`, `pull --rebase (...)`, `initial pull`, `remote.pull`),
+  `cherry-pick`, `revert` (also `commit.cherry_pick`, `commit.revert`), `branch` (`branch:
+  Created from`, `Branch: renamed`, `project: branch.create`), `clone`, `fetch`, `push` (`update by
+  push`), `stash` (every entry of `refs/stash`), `undo` / `redo` (`project: undo|redo ...`,
+  `edit.undo`/`edit.redo`), `other` (anything else: `update-ref -m` by hand, other tools).
+- **`on_a_ref`**: commit `id` is reachable from a local branch, a tag or a remote branch (`git
+  rev-list --not --branches --tags --remotes --not <ids>`, batched, the rule of `held_elsewhere`
+  in `backup.list`). HEAD, `refs/stash` and the backups do **not** count: a commit held only by a
+  detached HEAD, a stash or a backup is lost as soon as those go (the stash is dropped, the backup
+  deleted or HEAD moved), and finding it is what the reflog is for. The UI marks the entries with
+  `on_a_ref: false`.
+
+`CliBackend`: the ref is `HEAD` or the first candidate `git for-each-ref` lists (exact names: a
+pattern also matches the refs below it). `git reflog exists -- <ref>` first (also on git 2.30):
+without a reflog `git log -g` is not empty (for HEAD it shows the current branch's reflog under
+HEAD's name). Then `git --no-replace-objects --no-optional-locks log --walk-reflogs
+--format=%gD%x00%H%x00%gs%x00%s --skip=<skip> --max-count=<limit + 1> --end-of-options <ref> --`
+**twice**: with git's default date mode `%gD` is `<ref>@{<index>}`, with `--date=unix`
+`<ref>@{<seconds>}` (the only placeholder with the entry's time); the runs must list the same
+`%H` and `%gs`, otherwise the ref moved in between and both are read again (3 attempts, then
+`engine-reflog-moving`). The index comes from git, not from the position, so an entry git leaves
+out keeps the numbers of the others. `--skip`/`--max-count` count the listed entries: pages have
+no gaps nor duplicates. `log.date` in the user's configuration does not change `%gD` (only an
+explicit `--date` does); `%gs` and `%s` hold no newline, so one entry per line.
+
+`MemoryBackend`: HEAD, the local and the remote branches have a reflog (tags not, as with git's
+default); `refs/stash`'s is the stash list. Every write that can move refs goes through
+`MemoryBackend::logged`, which compares the refs before and after and adds one entry (one time
+for all of them) to each ref that moved or was created, with the message git or the app would
+write (`commit (amend): <subject>`, `checkout: moving from <a> to <b>`, the `RefRestore` /
+`ResetRequest` reflog of `edit.undo`, `branch.reset`, `project: branch.create <name> at <id>`,
+`project: merge.start: Fast-forward`, `project: rebase.start (finish): returning to <ref>`,
+`fetch <remote>`, `update by push`...); HEAD gets one when its commit or its branch changed. A
+deleted ref loses its reflog, a renamed branch or remote keeps it (`Branch: renamed ...`). The
+methods that build a repo in code write none: a sample starts with empty reflogs, and
+`move_branch_outside` stands for a command run from the terminal.

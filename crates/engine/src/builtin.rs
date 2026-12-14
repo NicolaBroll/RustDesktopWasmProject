@@ -17,6 +17,7 @@ pub(crate) mod pick;
 pub(crate) mod pull;
 pub(crate) mod push;
 pub(crate) mod rebase;
+pub(crate) mod reflog;
 pub(crate) mod remote;
 pub(crate) mod remote_branch;
 pub(crate) mod remote_tag;
@@ -149,6 +150,13 @@ impl Registry {
             r#"{"query": string, "in"?: ["message" | "author" | "id"] (all three), "path"?: path (only commits touching it, no rename following), "all"?: bool, "stashes"?: bool (as in repo.log), "skip"?: number, "limit"?: number (200)} -> {"ids", "total", "has_more"}"#,
             Read,
             search::repo_search,
+        );
+        self.add(
+            "repo.reflog",
+            "Reflog of HEAD or of a ref: where it pointed, when and why (to find lost commits)",
+            r#"{"ref"?: string (HEAD; a short or full ref name), "skip"?: number, "limit"?: number (200)} -> {"ref": full name, "entries": [{"selector", "index", "id", "previous", "date", "action", "message", "subject", "on_a_ref"}] (newest first), "has_more"}"#,
+            Read,
+            reflog::repo_reflog,
         );
         self.add(
             "repo.optimize",
@@ -1323,6 +1331,7 @@ mod tests {
                 "repo.open",
                 "repo.operation",
                 "repo.optimize",
+                "repo.reflog",
                 "repo.refs",
                 "repo.search",
                 "repo.status",
@@ -1446,6 +1455,7 @@ mod tests {
             ("repo.lfs_status", json!({})),
             ("repo.log", json!({})),
             ("repo.operation", json!({})),
+            ("repo.reflog", json!({})),
             ("repo.refs", json!({})),
             ("repo.search", json!({ "query": "a" })),
             ("repo.status", json!({})),

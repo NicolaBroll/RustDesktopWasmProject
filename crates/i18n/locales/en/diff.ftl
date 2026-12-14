@@ -76,3 +76,5 @@ diff-whitespace-no-unstage = Whitespace is ignored: show whitespace to unstage b
 diff-whitespace-no-discard = Whitespace is ignored: show whitespace to discard by hunk or by line
 diff-empty-whitespace = No differences to show for this file while whitespace is ignored. If it changed only in whitespace, show whitespace from the diff options to see it.
 diff-empty-worktree-whitespace = No differences from the index to show while whitespace is ignored. If the file changed only in whitespace, show whitespace from the diff options to see it. An untracked file has no diff until it is staged.
+diff-back-reflog = < Reflog
+diff-back-reflog-hint = Close the diff and go back to the reflog (Esc)

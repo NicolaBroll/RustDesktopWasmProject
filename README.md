@@ -401,6 +401,19 @@ need a backup. Result: `{"deleted": [{"ref", "id"}], "kept", "note",
 "backups"}`; the commits stay until git's own gc, so for a while the ids still work. It does
 not go into the journal.
 
+`repo.reflog {"ref"?, "skip"?, "limit"?}` (S71) reads the reflog of HEAD (default) or of a ref
+(`main`, `origin/main`, `refs/heads/main`; a branch wins over a tag with the same name; a revision
+or a name starting with `-` is refused, an unknown ref is `UnknownRev`), newest first, 200 entries
+if `limit` is missing: `{"ref" (full name), "entries": [{"selector" (`HEAD@{3}`), "index", "id",
+"previous" (the id before: from the next older entry, `null` for the oldest), "date" (when the ref
+moved, Unix seconds), "action" (`commit`, `amend`, `merge`, `checkout`, `reset`, `rebase`, `pull`,
+`cherry-pick`, `revert`, `branch`, `clone`, `fetch`, `push`, `stash`, `undo`, `redo`, `other`),
+"message" (git's reflog message), "subject" (the commit's), "on_a_ref" (the commit is on a branch,
+tag or remote branch; HEAD, the stash and the backups do not count)}], "has_more"}`. A ref without a
+reflog (a tag, an unborn HEAD) gives no entries. It finds commits lost outside the app (a reset
+from the terminal); they are recovered with `branch.create {"name", "start": "<id>"}`,
+`commit.checkout {"rev": "<id>"}` or `branch.reset {"target": "<id>", "mode"}`.
+
 `merge.start {"rev", "no_ff"?, "ff_only"?, "squash"?, "message"?}` merges `rev` (local or remote branch,
 tag, id) into the active branch: fast-forward if possible (`no_ff`: always a merge commit;
 `ff_only`: fast-forward only), otherwise a merge commit with `message` or git's message

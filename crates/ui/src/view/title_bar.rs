@@ -217,6 +217,21 @@ fn menus(ui: &mut Ui, bar: &TitleBar<'_>, actions: &mut Vec<Action>) {
             ui.close();
         }
     });
+    // What the center shows in place of the graph (S71).
+    ui.menu_button(tr!("title-bar-view"), |ui| {
+        if ui
+            .add_enabled(
+                bar.repo.is_some(),
+                egui::Button::new(tr!("title-bar-reflog")),
+            )
+            .on_hover_text(tr!("title-bar-reflog-hint"))
+            .on_disabled_hover_text(tr!("title-bar-launch-no-repo"))
+            .clicked()
+        {
+            actions.push(Action::Reflog(crate::reflog::Action::Open(None)));
+            ui.close();
+        }
+    });
     ui.menu_button(tr!("title-bar-help"), |ui| {
         let items = [
             (tr!("title-bar-shortcuts"), Help::Shortcuts),

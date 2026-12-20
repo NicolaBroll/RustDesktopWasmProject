@@ -27,3 +27,6 @@ title-bar-about-version = Versione { $version }
 title-bar-about-description = Un client git grafico
 title-bar-about-license = Licenza: { $license }
 title-bar-about-close = Chiudi
+title-bar-view = Vista
+title-bar-reflog = Reflog…
+title-bar-reflog-hint = Ogni posizione presa da HEAD, anche dal terminale: ritrova un commit che nessun branch tiene più e recuperalo

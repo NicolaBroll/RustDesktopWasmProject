@@ -17,6 +17,7 @@ mod maintenance;
 mod merge;
 mod pick;
 mod rebase;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod reset;
@@ -1297,6 +1298,13 @@ impl GitRead for CliBackend {
 
     fn backups(&self) -> Result<Vec<project_engine::BackupInfo>, EngineError> {
         self.list_backups()
+    }
+
+    fn reflog(
+        &self,
+        query: &project_engine::ReflogQuery,
+    ) -> Result<project_engine::ReflogPage, EngineError> {
+        self.read_reflog(query)
     }
 
     fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {

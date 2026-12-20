@@ -76,3 +76,5 @@ diff-whitespace-no-unstage = Gli spazi sono ignorati: mostra gli spazi per togli
 diff-whitespace-no-discard = Gli spazi sono ignorati: mostra gli spazi per scartare per hunk o per riga
 diff-empty-whitespace = Nessuna differenza da mostrare per questo file finché gli spazi sono ignorati. Se sono cambiati solo gli spazi, mostra gli spazi dalle opzioni del diff per vederli.
 diff-empty-worktree-whitespace = Nessuna differenza rispetto all'indice da mostrare finché gli spazi sono ignorati. Se nel file sono cambiati solo gli spazi, mostra gli spazi dalle opzioni del diff per vederli. Un file non tracciato non ha diff finché non è in stage.
+diff-back-reflog = < Reflog
+diff-back-reflog-hint = Chiudi il diff e torna al reflog (Esc)

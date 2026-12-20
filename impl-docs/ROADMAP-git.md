@@ -1429,7 +1429,7 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   review; CI green.
 
 ### S71 — Reflog
-- [ ] **Agent:** `git-engine`, then `egui-ui`
+- [x] **Agent:** `git-engine`, then `egui-ui`
 - **Goal:** a commit lost outside the app's journal (a reset from the terminal, a deleted
   branch) can be found only from the terminal. Add `repo.reflog {"ref"?: string (HEAD), "skip"?:
   number, "limit"?: number (200)}` (`Read`): `[{"selector" (`HEAD@{3}`), "id", "previous",
@@ -1444,3 +1444,26 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
 - **Done when:** integration tests (commit, checkout, reset, rebase and amend entries, a branch's
   reflog, no reflog, paging, git 2.30) and on the `MemoryBackend` (which records the same moves);
   UI tests; CI green.
+- **Done:** engine (`ba6debb`): `repo.reflog {"ref"?, "skip"?, "limit"? (200)}` (`Read`) gives
+  `{"ref", "entries": [{selector, index, id, previous, date, action, message, subject,
+  on_a_ref}], "has_more"}` newest first (an object, for the paging); `action` a stable kebab-case
+  set read from the message (the app's `project: ` prefix dropped); `on_a_ref` with the rev-list
+  rule of `backup.list` (HEAD, the stash and the backups do not count); a ref without a reflog,
+  a tag or an unborn HEAD → empty, an unknown name → `UnknownRev`, a revision → `InvalidParams`.
+  `CliBackend`: `reflog exists`, then `log --walk-reflogs` twice (index and entry time from
+  `%gD`, re-read if the ref moved in between); `MemoryBackend` records per-ref reflogs for every
+  write (`move_branch_outside` stands for the terminal). Docs in `impl-docs/git/reading.md`,
+  `cli.md`, README; integration tests in `crates/git/tests/reflog.rs`. UI: View → "Reflog…"
+  (HEAD's) and "Show reflog" in the menu of a local or remote branch show it in place of the
+  graph, as the backups view (`crate::reflog`, `view/reflog_view.rs`): rows with the action on
+  a badge coloured by group (`tr!("reflog-action")`), the message, date (relative or absolute as
+  the setting), short id, selector and "not on any branch" (warning colour, tooltip: lost at
+  gc) when `on_a_ref` is false; `show_rows`, "Load more" while `has_more`; "Refresh" and every
+  write re-read from the newest as many entries as were loaded, the selection following its
+  entry; Esc and "< Reflog" go back. The selected entry on the right: selector, id, previous,
+  date, then the commit's details and files (diff in the center), and "Create a branch here…"
+  (the branch dialog at the id, `branch.create`), "Check out this commit…" (the detached-HEAD
+  confirmation, `commit.checkout`), "Reset «branch» to here…" (the reset dialog,
+  `branch.reset`; off with the reason on another branch's reflog). Unit tests
+  (`reflog_tests.rs`) and view tests (menu, branch menu, marks, paging, details, the three
+  recoveries, empty reflog).

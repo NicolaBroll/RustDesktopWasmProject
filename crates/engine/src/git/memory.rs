@@ -14,6 +14,7 @@ mod ignore;
 mod merge;
 mod pick;
 mod rebase;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod reset;
@@ -185,6 +186,8 @@ pub struct MemoryBackend {
     linked_worktrees: Vec<MemoryWorktree>,
     /// Paths that exist and are not empty ([`MemoryBackend::occupy_path`]).
     occupied_paths: BTreeSet<String>,
+    /// The reflogs of HEAD and of the branches, oldest entry first (`memory/reflog.rs`).
+    reflogs: BTreeMap<String, Vec<reflog::MemoryReflogEntry>>,
 }
 
 impl Default for MemoryBackend {
@@ -241,6 +244,7 @@ impl MemoryBackend {
             submodule_backups: Vec::new(),
             linked_worktrees: Vec::new(),
             occupied_paths: BTreeSet::new(),
+            reflogs: BTreeMap::new(),
         }
     }
 
@@ -950,6 +954,10 @@ impl GitRead for MemoryBackend {
         Ok(self.list_backups())
     }
 
+    fn reflog(&self, query: &super::ReflogQuery) -> Result<super::ReflogPage, EngineError> {
+        self.read_reflog(query)
+    }
+
     /// Only the repo's own operation: the linked worktrees of the model have no operation
     /// state of their own.
     fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
@@ -994,7 +1002,19 @@ impl GitIndex for MemoryBackend {
     }
 
     fn commit(&mut self, request: &CommitRequest) -> Result<CommitOutcome, EngineError> {
-        self.create_commit(request)
+        let kind = if request.amend {
+            "commit (amend)"
+        } else if self.head_target().is_none() {
+            "commit (initial)"
+        } else if self.operation == Some(Operation::Merge) {
+            "commit (merge)"
+        } else {
+            "commit"
+        };
+        self.logged(
+            |repo, _| format!("{kind}: {}", repo.head_subject()),
+            |repo| repo.create_commit(request),
+        )
     }
 
     fn discard(
@@ -1083,7 +1103,10 @@ impl GitRefs for MemoryBackend {
     }
 
     fn reset(&mut self, request: &super::ResetRequest) -> Result<super::ResetOutcome, EngineError> {
-        self.reset_head(request)
+        self.logged(
+            |_, _| request.refs.reflog.clone(),
+            |repo| repo.reset_head(request),
+        )
     }
 
     fn restore_refs(&mut self, request: &RefRestore) -> Result<RestoreOutcome, EngineError> {
@@ -1097,13 +1120,16 @@ impl GitRefs for MemoryBackend {
             *budget -= 1;
         }
         Ok(RestoreOutcome {
-            backups: self.restore(request)?,
+            backups: self.logged(|_, _| request.reflog.clone(), |repo| repo.restore(request))?,
             warnings: Vec::new(),
         })
     }
 
     fn create_branch(&mut self, name: &str, target: &Oid) -> Result<(), EngineError> {
-        self.create_local_branch(name, target)
+        self.logged(
+            |_, _| format!("project: branch.create {name} at {target}"),
+            |repo| repo.create_local_branch(name, target),
+        )
     }
 
     fn create_tag(
@@ -1116,7 +1142,10 @@ impl GitRefs for MemoryBackend {
     }
 
     fn reset_branch(&mut self, request: &RefRestore) -> Result<RestoreOutcome, EngineError> {
-        self.reset_keep(request)
+        self.logged(
+            |_, _| request.reflog.clone(),
+            |repo| repo.reset_keep(request),
+        )
     }
 
     fn delete_tag(&mut self, name: &str, expected: &Oid) -> Result<String, EngineError> {
@@ -1124,11 +1153,17 @@ impl GitRefs for MemoryBackend {
     }
 
     fn checkout(&mut self, target: &HeadState) -> Result<RestoreOutcome, EngineError> {
-        self.checkout_head(target)
+        self.logged(
+            |repo, before| repo.checkout_message(before),
+            |repo| repo.checkout_head(target),
+        )
     }
 
     fn delete_branch(&mut self, name: &str, expected: &Oid) -> Result<BranchDeleted, EngineError> {
-        self.delete_local_branch(name, expected)
+        self.logged(
+            |_, _| format!("project: branch.delete {name} (was {expected})"),
+            |repo| repo.delete_local_branch(name, expected),
+        )
     }
 
     fn rename_branch(
@@ -1137,7 +1172,13 @@ impl GitRefs for MemoryBackend {
         to: &str,
         expected: &Oid,
     ) -> Result<RestoreOutcome, EngineError> {
-        self.rename_local_branch(from, to, expected)
+        let message = format!("Branch: renamed {HEADS}{from} to {HEADS}{to}");
+        self.logged_rename(
+            &format!("{HEADS}{from}"),
+            &format!("{HEADS}{to}"),
+            &message,
+            |repo| repo.rename_local_branch(from, to, expected),
+        )
     }
 
     fn restore_branch_config(
@@ -1173,7 +1214,10 @@ impl GitRemotes for MemoryBackend {
         request: &FetchRequest,
         job: &JobContext,
     ) -> Result<FetchOutcome, EngineError> {
-        self.fetch_remote(request, job)
+        self.logged(
+            |_, _| format!("fetch {}", request.remote),
+            |repo| repo.fetch_remote(request, job),
+        )
     }
 
     fn upstream(&self, branch: &str) -> Result<Option<UpstreamConfig>, EngineError> {
@@ -1194,7 +1238,10 @@ impl GitRemotes for MemoryBackend {
     }
 
     fn pull(&mut self, request: &PullRequest) -> Result<PullOutcome, EngineError> {
-        self.pull_upstream(request)
+        self.logged(
+            |_, _| "project: remote.pull".to_owned(),
+            |repo| repo.pull_upstream(request),
+        )
     }
 
     fn push(
@@ -1202,7 +1249,10 @@ impl GitRemotes for MemoryBackend {
         request: &PushRequest,
         job: &JobContext,
     ) -> Result<PushOutcome, EngineError> {
-        self.push_branch(request, job)
+        self.logged(
+            |_, _| "update by push".to_owned(),
+            |repo| repo.push_branch(request, job),
+        )
     }
 
     fn delete_remote_branch(
@@ -1210,7 +1260,10 @@ impl GitRemotes for MemoryBackend {
         request: &RemoteBranchDelete,
         job: &JobContext,
     ) -> Result<RemoteBranchDeleted, EngineError> {
-        self.delete_branch_on_remote(request, job)
+        self.logged(
+            |_, _| "update by push".to_owned(),
+            |repo| repo.delete_branch_on_remote(request, job),
+        )
     }
 
     fn remote_tag(
@@ -1264,7 +1317,12 @@ impl GitRemotes for MemoryBackend {
     }
 
     fn rename_remote(&mut self, from: &str, to: &str) -> Result<Vec<Message>, EngineError> {
-        self.rename_memory_remote(from, to)
+        self.logged_rename(
+            &format!("{REMOTES}{from}/"),
+            &format!("{REMOTES}{to}/"),
+            &format!("remote: renamed {from} to {to}"),
+            |repo| repo.rename_memory_remote(from, to),
+        )
     }
 }
 
@@ -1303,7 +1361,21 @@ impl GitOperations for MemoryBackend {
     }
 
     fn merge(&mut self, request: &MergeRequest) -> Result<MergeOutcome, EngineError> {
-        self.merge_commit(request)
+        self.logged(
+            |repo, _| {
+                let merged = repo
+                    .head_target()
+                    .and_then(|id| repo.commits.get(&id))
+                    .is_some_and(Commit::is_merge);
+                let how = if merged {
+                    "Merge made by the 'ort' strategy."
+                } else {
+                    "Fast-forward"
+                };
+                format!("project: merge.start: {how}")
+            },
+            |repo| repo.merge_commit(request),
+        )
     }
 
     fn merge_abort(&mut self) -> Result<MergeAborted, EngineError> {
@@ -1315,7 +1387,14 @@ impl GitOperations for MemoryBackend {
     }
 
     fn pick(&mut self, request: &PickRequest) -> Result<MergeOutcome, EngineError> {
-        self.pick_commit(request)
+        let id = match request.kind {
+            PickKind::CherryPick => "commit.cherry_pick",
+            PickKind::Revert => "commit.revert",
+        };
+        self.logged(
+            |repo, _| format!("project: {id}: {}", repo.head_subject()),
+            |repo| repo.pick_commit(request),
+        )
     }
 
     fn pick_abort(&mut self, kind: PickKind) -> Result<MergeAborted, EngineError> {
@@ -1323,15 +1402,29 @@ impl GitOperations for MemoryBackend {
     }
 
     fn rebase(&mut self, request: &RebaseRequest) -> Result<MergeOutcome, EngineError> {
-        self.rebase_start(request)
+        self.logged(
+            |repo, _| repo.rebase_message("rebase.start"),
+            |repo| repo.rebase_start(request),
+        )
     }
 
     fn rebase_continue(&mut self) -> Result<MergeOutcome, EngineError> {
-        self.rebase_go_on()
+        self.logged(
+            |repo, _| repo.rebase_message("rebase.continue"),
+            MemoryBackend::rebase_go_on,
+        )
     }
 
     fn rebase_abort(&mut self) -> Result<MergeAborted, EngineError> {
-        self.rebase_stop()
+        self.logged(
+            |repo, _| {
+                format!(
+                    "project: rebase.abort (abort): returning to {}",
+                    repo.head_ref_name()
+                )
+            },
+            MemoryBackend::rebase_stop,
+        )
     }
 }
 

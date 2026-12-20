@@ -649,6 +649,7 @@ fn commands_lists_the_catalog() {
             "repo.open",
             "repo.operation",
             "repo.optimize",
+            "repo.reflog",
             "repo.refs",
             "repo.search",
             "repo.status",

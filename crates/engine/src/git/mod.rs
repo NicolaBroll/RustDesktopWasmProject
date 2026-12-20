@@ -28,6 +28,7 @@ mod pick;
 mod pull;
 mod push;
 mod rebase;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod remote_edit;
@@ -135,6 +136,10 @@ pub use rebase::{
     MAX_REBASE_COMMITS, REBASE_RECORD, RebaseRecord, RebaseRequest, check_rebase_request,
     check_rebase_state, check_rebasing, explicit_squash_messages, plan_error, rebase_range,
     rewritten_commits,
+};
+pub use reflog::{
+    DEFAULT_REFLOG_LIMIT, RawReflogEntry, ReflogAction, ReflogEntry, ReflogPage, ReflogQuery,
+    check_reflog_name, reflog_action, reflog_page,
 };
 pub use remote::{FetchOutcome, FetchRequest, check_remote_name, default_remote, unknown_remote};
 pub use remote_admin::{
@@ -315,6 +320,13 @@ pub trait GitRead {
     /// left out (the app never writes one, and `backup.delete` could not remove it safely).
     /// A read: no lock.
     fn backups(&self) -> Result<Vec<BackupInfo>, EngineError>;
+
+    /// The page `query.skip..query.skip + query.limit` of the reflog of the first of
+    /// [`ReflogQuery::candidates`] that exists (`repo.reflog`, S71), newest first, built with
+    /// [`reflog_page`]: `HEAD` always exists (unborn: empty). A ref without a reflog → no
+    /// entries; no candidate exists → [`EngineError::UnknownRev`] with `query.name`. A read:
+    /// no lock.
+    fn reflog(&self, query: &ReflogQuery) -> Result<ReflogPage, EngineError>;
 
     /// The backup refs named by the operation in progress in **any** worktree of the repository
     /// (`backup.list`'s `in_operation`): the `backup` of the [`RebaseRecord`] and of the

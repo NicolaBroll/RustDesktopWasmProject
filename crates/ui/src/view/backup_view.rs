@@ -188,7 +188,7 @@ fn row(
 }
 
 /// `text` on one line at most `width` wide, cut with "…".
-fn one_line(
+pub(super) fn one_line(
     painter: &egui::Painter,
     text: String,
     font: FontId,

@@ -27,3 +27,6 @@ title-bar-about-version = Version { $version }
 title-bar-about-description = A graphical git client
 title-bar-about-license = License: { $license }
 title-bar-about-close = Close
+title-bar-view = View
+title-bar-reflog = Reflog…
+title-bar-reflog-hint = Every position HEAD took, also from the terminal: find a commit no branch holds any more and recover it

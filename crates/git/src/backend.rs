@@ -2,6 +2,7 @@
 
 mod atomic;
 mod backups;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
@@ -1819,6 +1820,28 @@ impl GitOperations for CliBackend {
 
     fn rebase_abort(&mut self) -> Result<MergeAborted, EngineError> {
         self.abort_rebase()
+    }
+
+    fn bisect_state(&self) -> Result<Option<project_engine::BisectState>, EngineError> {
+        self.read_bisect()
+    }
+
+    fn bisect_start(
+        &mut self,
+        request: &project_engine::BisectStart,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.start_bisect(request)
+    }
+
+    fn bisect_mark(
+        &mut self,
+        request: &project_engine::BisectMarkRequest,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.mark_bisect(request)
+    }
+
+    fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.reset_bisect()
     }
 }
 

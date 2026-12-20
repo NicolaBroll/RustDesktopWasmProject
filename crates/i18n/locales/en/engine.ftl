@@ -95,6 +95,7 @@ engine-operation-in-progress = { $operation ->
    *[am] a `git am`
 } is in progress: `{ $command }` { $what } in the middle of the operation, nothing changed. Finish or abort the operation and try again
 engine-busy-checkout = would switch branch
+engine-busy-bisect = would start a bisect
 engine-busy-branch-delete = would delete a branch
 engine-busy-branch-rename = would rename a branch
 engine-busy-stash-apply = would apply the stash

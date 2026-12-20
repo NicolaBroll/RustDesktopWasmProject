@@ -92,6 +92,11 @@ pub use git::{
     valid_ref_name, versions_at_risk, versions_at_risk_hidden,
 };
 pub use git::{
+    BisectMark, BisectMarkRequest, BisectStart, BisectState, BisectTerms, bisect_hook_warning,
+    bisect_remaining, bisect_unreadable, check_bisect_start, check_bisecting,
+    estimate_bisect_steps,
+};
+pub use git::{
     BlameQuery, FileBlame, FileLogQuery, blame_binary, blame_is_binary, blame_missing_at,
     blame_missing_worktree, blame_no_commits, is_backup_ref, parse_backup_name, sort_backups,
     stash_shaped,

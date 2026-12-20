@@ -153,7 +153,11 @@ impl StashPush {
 /// with `include_untracked` the untracked ones). Errors [`EngineError::NotAllowed`], nothing changes.
 pub fn check_stash_push(status: &Status, request: &StashPush) -> Result<(), EngineError> {
     const ID: &str = "stash.push";
-    check_no_operation(ID, msg!("engine-busy-stash-push"), status.operation)?;
+    // During a bisect the stash is what lets a step go on ("Stash and retry", S70): the bisect
+    // does not depend on the worktree, and git allows it too.
+    if status.operation != Some(project_domain::Operation::Bisect) {
+        check_no_operation(ID, msg!("engine-busy-stash-push"), status.operation)?;
+    }
     if status.head.target().is_none() {
         return Err(EngineError::NotAllowed(msg!("engine-stash-unborn")));
     }

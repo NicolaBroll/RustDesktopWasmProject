@@ -1,6 +1,7 @@
 //! In-memory fake repository: for command and UI tests.
 
 mod backups;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
@@ -162,6 +163,9 @@ pub struct MemoryBackend {
     rebase_state: Option<MemoryRebase>,
     /// The squash merge in progress, with `operation` = `Squash`.
     squash_state: Option<crate::git::SquashRecord>,
+    /// The bisect in progress, with `operation` = `Bisect` (`memory/bisect.rs`); `None` with
+    /// a bisect set by [`MemoryBackend::set_operation`]: one just started, without marks.
+    bisect_state: Option<bisect::MemoryBisect>,
     /// There is a commit-graph ([`GitMaintenance::commit_graph`]): written by
     /// [`GitMaintenance::write_commit_graph`].
     commit_graph: bool,
@@ -233,6 +237,7 @@ impl MemoryBackend {
             merge_state: None,
             rebase_state: None,
             squash_state: None,
+            bisect_state: None,
             commit_graph: false,
             tag_objects: BTreeMap::new(),
             exclude: None,
@@ -358,6 +363,7 @@ impl MemoryBackend {
         self.merge_state = None;
         self.rebase_state = None;
         self.squash_state = None;
+        self.bisect_state = None;
     }
 
     fn set_ref(&mut self, name: String, target: Oid, tag_object: Option<Oid>) {
@@ -1384,6 +1390,28 @@ impl GitOperations for MemoryBackend {
 
     fn operation_state(&self) -> Result<OperationState, EngineError> {
         Ok(self.operation_info())
+    }
+
+    fn bisect_state(&self) -> Result<Option<crate::git::BisectState>, EngineError> {
+        Ok(self.read_bisect())
+    }
+
+    fn bisect_start(
+        &mut self,
+        request: &crate::git::BisectStart,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.start_bisect(request)
+    }
+
+    fn bisect_mark(
+        &mut self,
+        request: &crate::git::BisectMarkRequest,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.mark_bisect(request)
+    }
+
+    fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.reset_bisect()
     }
 
     fn pick(&mut self, request: &PickRequest) -> Result<MergeOutcome, EngineError> {

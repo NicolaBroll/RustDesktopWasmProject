@@ -314,6 +314,7 @@ its function (or to a new file in `impl-docs/git/`, listed here).
 | `commit.cherry_pick`, `commit.revert`, `cherry_pick.continue` / `abort`, `revert.continue` / `abort` | [git/cherry-pick.md](git/cherry-pick.md) |
 | `rebase.plan`, `rebase.start`, `rebase.continue`, `rebase.abort` | [git/rebase.md](git/rebase.md) |
 | `conflict.show`, `conflict.resolve` | [git/conflicts.md](git/conflicts.md) |
+| `bisect.start`, `bisect.mark`, `bisect.reset`, `bisect.status` | [git/bisect.md](git/bisect.md) |
 | `edit.undo` / `edit.redo`, `edit.history` | below and §7 |
 
 | Id | Parameters | Notes |

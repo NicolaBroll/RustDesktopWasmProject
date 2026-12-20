@@ -6,6 +6,7 @@
 
 mod backup;
 mod backups;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
@@ -54,6 +55,11 @@ pub use backup::{
 };
 pub use backups::{
     BackupInfo, BackupKind, BackupRef, is_backup_ref, parse_backup_name, sort_backups, stash_shaped,
+};
+pub use bisect::{
+    BisectMark, BisectMarkRequest, BisectStart, BisectState, BisectTerms, bisect_hook_warning,
+    bisect_remaining, bisect_unreadable, check_bisect_start, check_bisecting,
+    estimate_bisect_steps,
 };
 pub use branch::{
     BranchDeleted, ConfigEntry, HEADS_PREFIX, TrackingBranch, UpstreamChange, branch_ref,
@@ -1016,6 +1022,31 @@ pub trait GitOperations {
     /// the commit the rebase had reached; if the backup fails nothing is aborted. Without a rebase
     /// in progress → [`EngineError::NotAllowed`]. The command asks for confirmation.
     fn rebase_abort(&mut self) -> Result<MergeAborted, EngineError>;
+
+    // --- Bisect (S70, `impl-docs/git/bisect.md`). The command resolves the revisions and
+    // checks the state ([`check_bisect_start`], [`check_bisecting`]); the backend rechecks.
+    // Every checkout is the safe one of [`GitRefs::checkout`] (never forced): refused with
+    // [`EngineError::CheckoutConflict`], it leaves the bisect as it was before the command.
+
+    /// The bisect in progress (`bisect.status`), `None` without one. A read.
+    fn bisect_state(&self) -> Result<Option<BisectState>, EngineError>;
+
+    /// Starts a bisect between `request.bad` and `request.good` (`bisect.start`) and checks
+    /// out the first commit to test (HEAD detached there; not moved if it is that commit).
+    /// Refused during any operation in progress. If the checkout is refused, or git fails,
+    /// no bisect is left.
+    fn bisect_start(&mut self, request: &BisectStart) -> Result<RestoreOutcome, EngineError>;
+
+    /// Marks `request.commit` good, bad or skipped with the bisect's own terms
+    /// (`bisect.mark`) and checks out the next commit to test (none once the first bad commit
+    /// is found or only skipped commits are left). If the checkout is refused, or git fails,
+    /// the mark is taken back: the bisect is as before the command.
+    fn bisect_mark(&mut self, request: &BisectMarkRequest) -> Result<RestoreOutcome, EngineError>;
+
+    /// Ends the bisect (`bisect.reset`): HEAD goes back to [`BisectState::start`] with the
+    /// safe checkout, then the bisect state is removed. Refused (nothing changed, the bisect
+    /// goes on) if the checkout is refused or the starting branch no longer exists.
+    fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError>;
 
     // --- Conflict editor (S30, `impl-docs/git/conflicts.md`).
 

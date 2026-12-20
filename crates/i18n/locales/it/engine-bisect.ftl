@@ -1,0 +1,11 @@
+engine-bisect-no-good = `good` richiede almeno un commit senza il problema
+engine-bisect-empty-rev = `{ $field }` è vuoto
+engine-bisect-both = il commit { $id } è sia quello cattivo sia tra quelli buoni
+engine-bisect-unborn = il branch non ha ancora commit: non c'è niente da bisezionare
+engine-bisect-terms = il bisect usa i termini “{ $good }” e “{ $bad }”, che non si possono passare a git in sicurezza: continuarlo dal terminale (`git bisect …`)
+engine-bisect-unreadable = il bisect in corso non si può leggere ({ $reason }): continuarlo o terminarlo dal terminale (`git bisect log`, `git bisect reset`)
+engine-bisect-start-gone = il branch `{ $name }` da cui è partito il bisect non esiste più: niente è cambiato, il bisect continua. Terminarlo dal terminale con `git bisect reset <commit>`
+engine-bisect-hook = git ha segnalato un errore dopo il checkout, ma HEAD è sul commit da provare (un hook `post-checkout`?): { $error }
+engine-bisect-log = il log del bisect non si è potuto rimettere com'era ({ $error })
+engine-bisect-undo-failed = { $error }. Anche annullare il passo è fallito ({ $undo }): controllare il bisect con `git bisect log` dal terminale
+engine-bisect-saved = il commit { $commit } del bisect non è su nessun branch, tag o branch remoto: salvato in `{ $backup }` prima della fine del bisect. Creare un branch lì (`branch.create` con `start`) per tenerlo

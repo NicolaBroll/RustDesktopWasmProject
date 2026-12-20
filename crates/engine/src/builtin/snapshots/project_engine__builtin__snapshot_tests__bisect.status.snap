@@ -1,0 +1,26 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "bad": "63033b0ca389c35ac097314d939736f83b92d3f0",
+  "current": "975835de1c9756cebfc846100bfc1e42987bbcbf",
+  "first_bad": null,
+  "first_bad_among": [],
+  "first_parent": false,
+  "good": [
+    "910a2dec89025cc1beeb8da1658eec67f893a2ee"
+  ],
+  "no_checkout": false,
+  "paths": [],
+  "remaining": 0,
+  "skipped": [],
+  "start": {
+    "branch": "refs/heads/main"
+  },
+  "steps": 0,
+  "terms": {
+    "bad": "bad",
+    "good": "good"
+  }
+}

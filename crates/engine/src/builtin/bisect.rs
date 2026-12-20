@@ -193,6 +193,15 @@ pub(super) fn bisect_mark(
         .bisect_state()?
         .ok_or_else(|| bisect_unreadable("BISECT_START"))?;
     state.terms.check()?;
+    // An interrupted step: the commit to test is not checked out yet, so it is not marked.
+    if state.interrupted && rev.is_none() {
+        let mut outcome = repo.bisect_resume()?;
+        outcome.warnings.insert(
+            0,
+            msg!("engine-bisect-resumed", commit = state.current.short()),
+        );
+        return step_result(repo, outcome, None);
+    }
     let commit = match rev {
         Some(rev) => commit_of(repo, ID, "rev", &rev)?,
         None => state.current,

@@ -543,3 +543,74 @@ fn a_bad_commit_given_by_id_that_nothing_keeps_is_saved_before_a_new_bad_mark() 
     let out = run(&r, &mut s, "bisect.reset", json!({}));
     assert_eq!(out["backups"], json!([]), "{out}");
 }
+
+#[test]
+fn terms_whose_refs_overlap_are_refused_before_anything_changes() {
+    for (good, bad) in [
+        ("old", "old-x"),
+        ("new-x", "new"),
+        ("skip-a", "b"),
+        ("a", "skip-b"),
+    ] {
+        let mut repo = linear(8);
+        repo.bisect_from_terminal(good, bad);
+        let (r, mut s) = opened_with(repo);
+        let before = status(&r, &mut s);
+        let e = err(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+        let EngineError::NotAllowed(m) = &e else {
+            panic!("{good}/{bad}: {e}");
+        };
+        assert_eq!(m.key(), "engine-bisect-terms-prefix", "{good}/{bad}");
+        assert_eq!(status(&r, &mut s), before);
+    }
+    // Terms that only share a prefix without `-` are fine.
+    let mut repo = linear(8);
+    repo.bisect_from_terminal("old", "older");
+    let (r, mut s) = opened_with(repo);
+    run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+}
+
+#[test]
+fn an_interrupted_step_is_checked_out_first_and_nothing_untested_is_marked() {
+    // As after a crash: git chose 6, HEAD stayed on 8.
+    let mut repo = linear(8);
+    repo.bisect_from_terminal("good", "bad");
+    repo.bisect_interrupted(oid(6));
+    let (r, mut s) = opened_with(repo);
+    let state = status(&r, &mut s);
+    assert_eq!(state["interrupted"], true);
+    assert_eq!(state["current"], id(6));
+    // A mark without `rev`: only the checkout of 6, nothing marked.
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "good" }));
+    assert_eq!(out["marked"], Value::Null);
+    assert_eq!(out["warnings"][0]["key"], "engine-bisect-resumed");
+    assert_eq!(out["bisect"]["good"], json!([]));
+    assert_eq!(out["bisect"]["interrupted"], false);
+    assert_eq!(out["bisect"]["current"], id(6));
+    let repo_status = run(&r, &mut s, "repo.status", json!({}));
+    assert_eq!(repo_status["head"]["Detached"], id(6));
+    // Now the mark goes to 6, which is checked out.
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "good" }));
+    assert_eq!(out["marked"], id(6));
+
+    // Refused for local changes: nothing changed, still interrupted.
+    let mut repo = linear(8);
+    repo.bisect_from_terminal("good", "bad");
+    repo.bisect_interrupted(oid(6));
+    dirty(&mut repo, 8);
+    let (r, mut s) = opened_with(repo);
+    let before = status(&r, &mut s);
+    let e = err(&r, &mut s, "bisect.mark", json!({ "mark": "good" }));
+    assert!(matches!(e, EngineError::CheckoutConflict { .. }), "{e}");
+    assert_eq!(status(&r, &mut s), before);
+    // With an explicit `rev` the user names the commit: marked as asked.
+    run(&r, &mut s, "stash.push", json!({}));
+    let out = run(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "bad", "rev": id(8) }),
+    );
+    assert_eq!(out["marked"], id(8));
+    assert_eq!(out["bisect"]["interrupted"], false);
+}

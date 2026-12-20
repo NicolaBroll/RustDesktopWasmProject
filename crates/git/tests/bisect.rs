@@ -748,6 +748,50 @@ fn a_refused_bad_mark_takes_the_backup_of_the_replaced_bad_commit_back() {
 }
 
 #[test]
+fn a_mark_without_rev_after_an_interrupted_step_checks_out_first_and_marks_nothing() {
+    let repo = Repo::new();
+    let ids = linear(&repo, 8);
+    let (r, mut s) = open(&repo);
+    run(
+        &r,
+        &mut s,
+        "bisect.start",
+        json!({ "good": [ids[0].to_string()] }),
+    );
+    let tested = repo.git(&["rev-parse", "HEAD"]);
+    // As if the app died after git chose the next commit: `BISECT_HEAD` there, HEAD not moved.
+    let next = ids[1].to_string();
+    assert_ne!(next, tested);
+    repo.git(&["update-ref", "--no-deref", "BISECT_HEAD", &next]);
+    let state = status(&r, &mut s);
+    assert_eq!(state["interrupted"], true);
+    assert_eq!(state["no_checkout"], false);
+    assert_eq!(state["current"], next.as_str());
+    let refs = repo.git(&["for-each-ref", "refs/bisect/"]);
+    // `good` without `rev`: `next` was never checked out, so it is checked out, not marked.
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "good" }));
+    assert_eq!(out["marked"], Value::Null, "{out}");
+    assert!(
+        out["warnings"]
+            .to_string()
+            .contains("engine-bisect-resumed"),
+        "{out}"
+    );
+    assert_eq!(repo.git(&["for-each-ref", "refs/bisect/"]), refs);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), next);
+    assert!(!repo.path().join(".git/BISECT_HEAD").exists());
+    assert_eq!(out["bisect"]["interrupted"], false);
+    assert_eq!(out["bisect"]["current"], next.as_str());
+    // Now it is checked out: the same mark marks it.
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "good" }));
+    assert_eq!(out["marked"], next.as_str());
+    assert_eq!(
+        repo.git(&["rev-parse", &format!("refs/bisect/good-{next}")]),
+        next
+    );
+}
+
+#[test]
 fn a_git_refusal_of_a_mark_takes_it_back() {
     let repo = Repo::new();
     let ids = linear(&repo, 8);

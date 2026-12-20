@@ -26,6 +26,8 @@ pub(super) struct MemoryBisect {
     bad: Option<Oid>,
     skipped: Vec<Oid>,
     start: HeadRef,
+    /// The commit git chose at a step the app did not finish (a leftover `BISECT_HEAD`).
+    pending: Option<Oid>,
 }
 
 /// Where the marks lead: the candidates and what follows from them.
@@ -54,7 +56,16 @@ impl MemoryBackend {
             bad: None,
             skipped: Vec::new(),
             start: self.head.clone(),
+            pending: None,
         });
+    }
+
+    /// A step interrupted as by a crash of the `CliBackend`: git chose `next` (left in
+    /// `BISECT_HEAD`) but HEAD did not move. Needs a bisect in progress.
+    pub fn bisect_interrupted(&mut self, next: Oid) {
+        if let Some(record) = self.bisect_state.as_mut() {
+            record.pending = Some(next);
+        }
     }
 
     /// The record of the bisect in progress (an empty one for a bisect set by
@@ -69,6 +80,7 @@ impl MemoryBackend {
             bad: None,
             skipped: Vec::new(),
             start: self.head.clone(),
+            pending: None,
         }))
     }
 
@@ -79,12 +91,15 @@ impl MemoryBackend {
             HeadRef::Branch(name) => HeadState::Branch(format!("{HEADS}{name}")),
             HeadRef::Detached(id) => HeadState::Detached(*id),
         };
+        let head = self.head_target()?;
+        let current = record.pending.unwrap_or(head);
         Some(BisectState {
+            interrupted: current != head,
             terms: record.terms,
             good: record.good,
             bad: record.bad,
             skipped: record.skipped,
-            current: self.head_target()?,
+            current,
             remaining: bisect_remaining(plan.all, plan.reaches),
             steps: estimate_bisect_steps(plan.all),
             first_bad: plan.first_bad,
@@ -197,6 +212,7 @@ impl MemoryBackend {
             bad: Some(request.bad),
             skipped: Vec::new(),
             start: self.head.clone(),
+            pending: None,
         });
         self.bisect_step().inspect_err(|_| {
             self.operation = None;
@@ -216,6 +232,8 @@ impl MemoryBackend {
             return Err(EngineError::UnknownRev(request.commit.to_string()));
         }
         let id = request.commit;
+        // A mark replaces the commit git had chosen at an interrupted step.
+        record.pending = None;
         let replaced = record
             .bad
             .filter(|old| request.mark == BisectMark::Bad && *old != id);
@@ -278,6 +296,29 @@ impl MemoryBackend {
             .count()
             + 1;
         format!("{prefix}{n}")
+    }
+
+    pub(super) fn resume_bisect(&mut self) -> Result<RestoreOutcome, EngineError> {
+        let Some(mut record) = self.bisect_record() else {
+            return Err(not_bisecting("bisect.mark"));
+        };
+        let Some(next) = record.pending.take() else {
+            return Ok(RestoreOutcome::default());
+        };
+        let mut kept: Vec<Oid> = record.good.clone();
+        kept.extend(record.skipped.iter().copied());
+        kept.extend(self.start_target(&record.start));
+        let target = HeadState::Detached(next);
+        let outcome = if self.head_target() == Some(next) {
+            RestoreOutcome::default()
+        } else {
+            self.logged(
+                |repo, before| repo.checkout_message(before),
+                |repo| repo.move_head(&target, &kept),
+            )?
+        };
+        self.bisect_state = Some(record);
+        Ok(outcome)
     }
 
     pub(super) fn reset_bisect(&mut self) -> Result<RestoreOutcome, EngineError> {

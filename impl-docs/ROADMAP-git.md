@@ -1455,7 +1455,9 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   before the refs. A step refused for local changes is a failure (`Source::Bisect`) with
   "Stash…" → "Stash and mark/start/end" (`Route::Bisect`; the retry's check expects the bisect
   for mark and reset). `merge-terminal-bisect` updated. Unit tests (`bisect_tests.rs`) and view
-  tests (`bisect_view_tests.rs`). safety-reviewer review: pending.
+  tests (`bisect_view_tests.rs`). Safety re-review fixes: an interrupted step (`interrupted` in
+  `bisect.status`) is checked out by a mark without `rev`, which marks nothing; terms whose refs
+  overlap refused; the UI names every backup of a step. safety-reviewer review: done.
 
 ### S71 — Reflog
 - [x] **Agent:** `git-engine`, then `egui-ui`

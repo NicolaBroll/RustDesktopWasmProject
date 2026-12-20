@@ -67,8 +67,22 @@ impl BisectTerms {
     /// Terms the app can pass to git as a subcommand: not empty, without `-` at the start (git
     /// would read an option) and without whitespace or control characters. Git itself refuses
     /// most other names at `git bisect start`; anything else: [`EngineError::NotAllowed`],
-    /// to be finished from the terminal.
+    /// to be finished from the terminal. Also refused: a term that starts with the other one
+    /// and `-`, or with `skip-` (`refs/bisect/old-x` would be both the bad ref and a good one
+    /// for the globs `refs/bisect/<good>-*`, `refs/bisect/skip-*` the backend reads).
     pub fn check(&self) -> Result<(), EngineError> {
+        let prefixed = |a: &str, b: &str| a.starts_with(&format!("{b}-"));
+        if prefixed(&self.good, &self.bad)
+            || prefixed(&self.bad, &self.good)
+            || prefixed(&self.good, "skip")
+            || prefixed(&self.bad, "skip")
+        {
+            return Err(EngineError::NotAllowed(msg!(
+                "engine-bisect-terms-prefix",
+                good = self.good.escape_debug().to_string(),
+                bad = self.bad.escape_debug().to_string()
+            )));
+        }
         let usable = |t: &str| {
             !t.is_empty()
                 && !t.starts_with('-')
@@ -100,8 +114,14 @@ pub struct BisectState {
     /// The commits skipped (`refs/bisect/skip-<id>`).
     pub skipped: Vec<Oid>,
     /// The commit to test now: HEAD (`BISECT_HEAD` in a bisect started from the terminal with
-    /// `--no-checkout`). The default `rev` of `bisect.mark`.
+    /// `--no-checkout`, or after an interrupted step). The default `rev` of `bisect.mark`.
     pub current: Oid,
+    /// A step was interrupted (the app died between git's mark and the checkout, leaving
+    /// `BISECT_HEAD`): git chose `current`, but HEAD and the files are still on the commit
+    /// tested before. `bisect.mark` without `rev` then only checks `current` out (marks
+    /// nothing): a commit is never marked before it was checked out.
+    #[serde(default)]
+    pub interrupted: bool,
     /// As git prints it after a step ("N revisions left to test after this"): the candidates
     /// (commits reachable from the bad one and from no good one, with the bisect's paths and
     /// `--first-parent`) minus those the midpoint reaches, minus one. 0 until both a good and a

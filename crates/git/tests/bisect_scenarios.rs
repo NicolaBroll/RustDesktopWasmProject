@@ -501,14 +501,16 @@ fn a_bisect_head_left_by_a_crash_is_read_and_the_reset_goes_back_to_the_branch()
 }
 
 #[test]
-// The same leftover seen by `bisect.mark`: the mark checks out the next commit to test, it
-// does not only move `BISECT_HEAD`.
+// The same leftover seen by `bisect.mark` without `rev`: the commit git chose is checked out
+// (not marked, it was never tested), not only `BISECT_HEAD` moved.
 fn a_bisect_head_left_by_a_crash_does_not_leave_the_next_step_unchecked_out() {
     let (repo, _ids, _tested) = repo_with_leftover_bisect_head();
     let (r, mut s) = open(&repo);
+    let shown = status(&r, &mut s)["current"].clone();
     let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
-    // The commit marked is the one `bisect.status` showed; after it the worktree is on the
-    // commit to test, as after every step of a bisect the app started.
+    assert_eq!(out["marked"], Value::Null);
+    assert_eq!(out["bisect"]["current"], shown);
+    // After it the worktree is on the commit to test, as after every step.
     let current = out["bisect"]["current"].as_str().unwrap().to_owned();
     assert_eq!(
         head(&repo),

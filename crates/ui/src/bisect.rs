@@ -611,13 +611,15 @@ fn step_outcome(op: Op, r: BisectStepResult, history: History) -> Received {
                     mark = mark_name(state, mark),
                     progress = progress
                 ),
+                // An interrupted step finished: the commit to test checked out, nothing marked.
+                (Op::Mark(_), None) => tr!("bisect-step-done"),
                 _ => tr!("bisect-started", progress = progress),
             }
         }
         (None, _) => tr!("bisect-step-done"),
     };
     let what = notice.clone();
-    let notice = status::with_backup(notice, r.backup.as_deref());
+    let notice = status::with_backups(notice, &r.backups);
     let warning = reread_warning(
         &what,
         &message_texts(&r.warnings),

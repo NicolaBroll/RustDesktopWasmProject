@@ -1043,6 +1043,11 @@ pub trait GitOperations {
     /// the mark is taken back: the bisect is as before the command.
     fn bisect_mark(&mut self, request: &BisectMarkRequest) -> Result<RestoreOutcome, EngineError>;
 
+    /// Finishes an interrupted step ([`BisectState::interrupted`]): checks out
+    /// [`BisectState::current`] with the safe checkout, marks nothing. Nothing to do without
+    /// an interrupted step. If the checkout is refused the bisect is as before the command.
+    fn bisect_resume(&mut self) -> Result<RestoreOutcome, EngineError>;
+
     /// Ends the bisect (`bisect.reset`): HEAD goes back to [`BisectState::start`] with the
     /// safe checkout, then the bisect state is removed. Refused (nothing changed, the bisect
     /// goes on) if the checkout is refused or the starting branch no longer exists.

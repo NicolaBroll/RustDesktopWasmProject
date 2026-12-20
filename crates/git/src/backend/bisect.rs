@@ -155,12 +155,11 @@ impl CliBackend {
         // reset goes back to the start) as in any bisect the app started.
         let bisect_head = self.bisect_head()?;
         let no_checkout = bisect_head.is_some() && self.started_without_checkout();
-        let current = match bisect_head {
-            Some(id) => id,
-            None => self
-                .resolve("HEAD")?
-                .ok_or_else(|| EngineError::UnknownRev("HEAD".to_owned()))?,
-        };
+        let head = self
+            .resolve("HEAD")?
+            .ok_or_else(|| EngineError::UnknownRev("HEAD".to_owned()))?;
+        let current = bisect_head.unwrap_or(head);
+        let interrupted = !no_checkout && current != head;
         let first_parent = self.git_dir.join("BISECT_FIRST_PARENT").exists();
         let paths = self
             .bisect_file("BISECT_NAMES")
@@ -183,6 +182,7 @@ impl CliBackend {
             first_bad_among: Vec::new(),
             start,
             no_checkout,
+            interrupted,
             first_parent,
             paths,
         };
@@ -629,6 +629,28 @@ impl CliBackend {
             outcome.backups.insert(0, backup);
         }
         Ok(outcome)
+    }
+
+    /// [`GitOperations::bisect_resume`](project_engine::GitOperations::bisect_resume): the
+    /// checkout of the commit git left in `BISECT_HEAD` (removed); refused, `BISECT_HEAD` is
+    /// put back.
+    pub(super) fn resume_bisect(&mut self) -> Result<RestoreOutcome, EngineError> {
+        if self.operation() != Some(Operation::Bisect) {
+            return Err(not_bisecting("bisect.mark"));
+        }
+        let state = self
+            .read_bisect()?
+            .ok_or_else(|| bisect_unreadable("BISECT_START"))?;
+        if !state.interrupted {
+            return Ok(RestoreOutcome::default());
+        }
+        let head = self
+            .resolve("HEAD")?
+            .ok_or_else(|| EngineError::UnknownRev("HEAD".to_owned()))?;
+        let before = self.bisect_snapshot()?;
+        let undo = move |repo: &Self| repo.restore_bisect(&before);
+        let kept = Self::bisect_kept(&state.terms, &state.start);
+        self.bisect_checkout(head, &kept, &undo)
     }
 
     /// [`GitOperations::bisect_reset`](project_engine::GitOperations::bisect_reset).

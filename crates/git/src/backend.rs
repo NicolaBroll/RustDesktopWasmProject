@@ -1840,6 +1840,10 @@ impl GitOperations for CliBackend {
         self.mark_bisect(request)
     }
 
+    fn bisect_resume(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.resume_bisect()
+    }
+
     fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError> {
         self.reset_bisect()
     }

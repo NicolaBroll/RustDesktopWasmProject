@@ -12,6 +12,7 @@ expression: out
     "good": [
       "910a2dec89025cc1beeb8da1658eec67f893a2ee"
     ],
+    "interrupted": false,
     "no_checkout": false,
     "paths": [],
     "remaining": 0,

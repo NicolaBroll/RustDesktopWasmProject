@@ -20,7 +20,7 @@ Parameters: `{}`. A read (also on a `Session::reader`). Result: `null` without a
 {"terms": {"good": "good", "bad": "bad"}, "good": [id], "bad": id | null, "skipped": [id],
  "current": id, "remaining": n, "steps": n, "first_bad": id | null, "first_bad_among": [id],
  "start": {"branch": "refs/heads/main"} | {"detached": id},
- "no_checkout": bool, "first_parent": bool, "paths": [string]}
+ "no_checkout": bool, "interrupted": bool, "first_parent": bool, "paths": [string]}
 ```
 
 - `terms`: the bisect's words. `good`/`bad` unless it was started from the terminal with
@@ -40,6 +40,8 @@ Parameters: `{}`. A read (also on a `Session::reader`). Result: `null` without a
   candidates ("The first bad commit could be any of"); the bisect cannot go on.
 - `start`: where `bisect.reset` goes back (`BISECT_START`).
 - `no_checkout`, `first_parent`, `paths`: a bisect started from the terminal with those options.
+- `interrupted`: a step the app did not finish (crash, below): `current` is the commit git chose,
+  but HEAD and the files are still on the one tested before.
 
 ### `bisect.start`
 
@@ -63,7 +65,13 @@ Parameters: `{"mark": "good" | "bad" | "skip", "rev"?: rev (bisect.current)}`. W
 entry.
 
 - Without a bisect (or during another operation) → `NotAllowed`. Terms git could read as an
-  option (starting with `-`, with spaces) → `NotAllowed` ("continue from the terminal").
+  option (starting with `-`, with spaces) → `NotAllowed` ("continue from the terminal"); so are
+  terms one of which starts with the other, or with `skip`, followed by `-` (`old`/`old-x`: the
+  ref `refs/bisect/old-x` would match `refs/bisect/<good>-*`; `engine-bisect-terms-prefix`).
+- With `interrupted` and no `rev`: only the checkout of `current` (the safe one, refused as
+  below with nothing changed), **nothing marked**, `marked` absent and a warning
+  (`engine-bisect-resumed`): a commit is never marked before it was checked out. With an explicit
+  `rev` the mark goes on as usual (the next commit replaces the one git had chosen).
 - Marks `rev` with the bisect's own word (`git bisect <term> <id>`, `git bisect skip <id>`), then
   checks out the next commit to test; none once the first bad commit is found or only skipped
   commits are left (git exits with 2 there: not an error).
@@ -145,8 +153,9 @@ refused, the detached HEAD left saved if nothing keeps it). Between commands the
   (finish it there first).
 - **Crash during a step**: the app can die between git's mark (which wrote the next commit into
   the temporary `BISECT_HEAD`) and its checkout. The `BISECT_HEAD` left is not taken for
-  `--no-checkout` (the log says how the bisect started): `current` is the commit git chose, the
-  next mark replaces `BISECT_HEAD` and checks its next commit out, `bisect.reset` checks out the
+  `--no-checkout` (the log says how the bisect started): `current` is the commit git chose and
+  `interrupted` is set (when it differs from HEAD); a mark without `rev` first only checks it out
+  (above), a mark with `rev` replaces `BISECT_HEAD` and checks its next commit out, `bisect.reset` checks out the
   start and removes the state. A refused step puts the leftover back as it was. Git itself (a
   terminal `git bisect good`) would read that leftover as `--no-checkout` until a mark or reset
   of the app.
@@ -186,5 +195,6 @@ refused, the detached HEAD left saved if nothing keeps it). Between commands the
 - `MemoryBackend`: the same marks, candidates and refusals on the commit graph; the next commit is
   a midpoint by git's rule (ties broken by the commit that reaches fewer, then by id, so on some
   graphs git picks the other of two equally good midpoints); no paths, `--first-parent` or
-  `--no-checkout`. `MemoryBackend::bisect_from_terminal(good, bad)` stands for a bisect started
+  `--no-checkout`. `MemoryBackend::bisect_interrupted(next)` stands for a leftover `BISECT_HEAD`,
+  `MemoryBackend::bisect_from_terminal(good, bad)` for a bisect started
   from the terminal with its own terms.

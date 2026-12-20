@@ -11,9 +11,10 @@
 //! --no-overwrite-ignore`, `--assume-unchanged` files checked, never forced). Between commands
 //! there is no `BISECT_HEAD`: for git (and the terminal) the bisect is an ordinary one.
 //!
-//! **A refused step changes nothing.** Before a mark the app keeps `refs/bisect/*` and
-//! `BISECT_LOG`; if git fails or the checkout is refused (local changes in the way:
-//! [`EngineError::CheckoutConflict`], as for `commit.checkout`) they are put back, and
+//! **A refused step changes nothing.** Before a mark the app keeps `refs/bisect/*`,
+//! `BISECT_HEAD` and `BISECT_LOG`; if git fails or the checkout is refused (local changes in the
+//! way: [`EngineError::CheckoutConflict`], as for `commit.checkout`) they are put back (the refs
+//! in one `update-ref --stdin` transaction), and
 //! `BISECT_EXPECTED_REV`/`BISECT_ANCESTORS_OK` removed (git then only checks the merge bases
 //! again, as after a mark of a commit it did not propose). A checkout that git reports as failed
 //! although HEAD did move (a failing `post-checkout` hook) counts, with git's text in a warning.
@@ -25,19 +26,26 @@
 //! **Reading** (`bisect.status`, also a bisect started from the terminal): `BISECT_START`
 //! (branch name or id), `BISECT_TERMS` (bad term, then good term; absent: `bad`/`good`),
 //! `refs/bisect/*` (per worktree, like the files in the worktree's git folder),
-//! `BISECT_HEAD` (a `--no-checkout` bisect: HEAD never moves, no step checks anything out, as
-//! git), `BISECT_NAMES` (paths, shell-quoted by git), `BISECT_FIRST_PARENT`. The counts come
+//! `BISECT_HEAD` (a `--no-checkout` bisect if `BISECT_LOG` says so: HEAD never moves, no step
+//! checks anything out, as git; otherwise a step the app did not finish, a crash: the next mark
+//! or the reset checks out as usual), `BISECT_NAMES` (paths, shell-quoted by git), `BISECT_FIRST_PARENT`. The counts come
 //! from `git rev-list --bisect-vars <bad> ^<good>... [--first-parent] -- <paths>`, git's own
 //! computation of the midpoint, the same `git bisect` prints from ("N revisions left to test
 //! after this (roughly K steps)": `bisect_good` and `bisect_steps`); one candidate left is the
 //! first bad commit. A `git bisect run` running in a terminal is not detected.
+//!
+//! **Nothing only the bisect keeps is lost.** `refs/bisect/<bad>` is not counted as keeping a
+//! detached HEAD (git replaces it at the next bad mark) and a bad mark first saves the bad
+//! commit it replaces if nothing else keeps it; `bisect.reset` saves the rest. A start branch
+//! whose name is not UTF-8 refuses the reset (`BISECT_START` is read as bytes).
 
 use super::atomic::replace_file;
 use super::{CliBackend, failure};
 use project_domain::{Oid, Operation};
 use project_engine::{
-    BisectMarkRequest, BisectStart, BisectState, BisectTerms, EngineError, HeadState,
-    RestoreOutcome, bisect_hook_warning, bisect_unreadable, check_no_operation,
+    BACKUP_PREFIX, BisectMark, BisectMarkRequest, BisectStart, BisectState, BisectTerms,
+    EngineError, HeadState, RestoreOutcome, bisect_hook_warning, bisect_unreadable,
+    check_no_operation,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Output;
@@ -49,6 +57,8 @@ const ONLY_SKIPPED_LEFT: i32 = 2;
 /// What a mark changes in git's state, kept to put it back if the step is refused.
 struct Snapshot {
     refs: BTreeMap<String, Oid>,
+    /// `BISECT_HEAD`: git's own in a `--no-checkout` bisect, or one left by a crash.
+    head: Option<Oid>,
     log: Option<Vec<u8>>,
 }
 
@@ -84,20 +94,47 @@ impl CliBackend {
         Ok(refs)
     }
 
-    /// `BISECT_HEAD`: present only in a `--no-checkout` bisect (and during a step).
+    /// `BISECT_HEAD`: present in a `--no-checkout` bisect, during a step, and after a step
+    /// the app did not finish (a crash: [`CliBackend::started_without_checkout`] tells them
+    /// apart).
     fn bisect_head(&self) -> Result<Option<Oid>, EngineError> {
         self.resolve("BISECT_HEAD")
     }
 
+    /// `BISECT_START` as git wrote it (bytes, without the final newline); `None` if absent or
+    /// empty.
+    fn bisect_start_bytes(&self) -> Option<Vec<u8>> {
+        let raw = self.bisect_file("BISECT_START")?;
+        let trimmed = raw.trim_ascii();
+        (!trimmed.is_empty()).then(|| trimmed.to_vec())
+    }
+
+    /// Whether the bisect was started with `--no-checkout`: git logs its options in the
+    /// `git bisect start '<arg>'...` line of `BISECT_LOG` (only the words before `'--'`, after
+    /// it come paths). Without a log, git's own reading: `BISECT_HEAD` means `--no-checkout`.
+    fn started_without_checkout(&self) -> bool {
+        let Some(log) = self.bisect_file("BISECT_LOG") else {
+            return true;
+        };
+        let log = String::from_utf8_lossy(&log);
+        let Some(line) = log
+            .lines()
+            .rev()
+            .find_map(|l| l.strip_prefix("git bisect start"))
+        else {
+            return true;
+        };
+        sq_dequote(line)
+            .iter()
+            .take_while(|word| *word != "--")
+            .any(|word| word == "--no-checkout")
+    }
+
     /// [`GitOperations::bisect_state`](project_engine::GitOperations::bisect_state).
     pub(super) fn read_bisect(&self) -> Result<Option<BisectState>, EngineError> {
-        let Some(start) = self.bisect_file("BISECT_START") else {
+        let Some(start) = self.bisect_start_bytes() else {
             return Ok(None);
         };
-        let start = String::from_utf8_lossy(&start).trim().to_owned();
-        if start.is_empty() {
-            return Ok(None);
-        }
         let start = self.bisect_start_head(&start)?;
         let terms = self.bisect_terms();
         let refs = self.bisect_refs()?;
@@ -113,8 +150,12 @@ impl CliBackend {
         };
         let good = pick(&good_prefix);
         let skipped = pick(&skip_prefix);
-        let no_checkout = self.bisect_head()?;
-        let current = match no_checkout {
+        // `BISECT_HEAD` without `--no-checkout` in the log: a step the app did not finish
+        // (crash). Git already chose the commit to test, the next mark checks it out (or the
+        // reset goes back to the start) as in any bisect the app started.
+        let bisect_head = self.bisect_head()?;
+        let no_checkout = bisect_head.is_some() && self.started_without_checkout();
+        let current = match bisect_head {
             Some(id) => id,
             None => self
                 .resolve("HEAD")?
@@ -141,7 +182,7 @@ impl CliBackend {
             first_bad: None,
             first_bad_among: Vec::new(),
             start,
-            no_checkout: no_checkout.is_some(),
+            no_checkout,
             first_parent,
             paths,
         };
@@ -162,8 +203,15 @@ impl CliBackend {
     }
 
     /// `BISECT_START`: a branch (short name) if `refs/heads/<it>` exists, as `git bisect
-    /// reset` checks it out, otherwise a commit id.
-    fn bisect_start_head(&self, start: &str) -> Result<HeadState, EngineError> {
+    /// reset` checks it out, otherwise a commit id. A name that is not UTF-8 is shown lossy
+    /// and never looked up (it could name another branch): `bisect.reset` refuses it.
+    fn bisect_start_head(&self, start: &[u8]) -> Result<HeadState, EngineError> {
+        let Ok(start) = std::str::from_utf8(start) else {
+            return Ok(HeadState::Branch(format!(
+                "refs/heads/{}",
+                String::from_utf8_lossy(start)
+            )));
+        };
         let full = format!("refs/heads/{start}");
         if self.ref_value(&full)?.is_some() {
             return Ok(HeadState::Branch(full));
@@ -298,29 +346,50 @@ impl CliBackend {
     fn bisect_snapshot(&self) -> Result<Snapshot, EngineError> {
         Ok(Snapshot {
             refs: self.bisect_refs()?,
+            head: self.bisect_head()?,
             log: self.bisect_file("BISECT_LOG"),
         })
     }
 
     /// Puts `refs/bisect/*` and `BISECT_LOG` back as in `before`; removes
     /// `BISECT_EXPECTED_REV` and `BISECT_ANCESTORS_OK`, so git checks the merge bases again.
+    /// The refs (`BISECT_HEAD` included, as it was) go back in one `update-ref --stdin`
+    /// transaction with the expected values: all or none.
     fn restore_bisect(&self, before: &Snapshot) -> Result<(), EngineError> {
-        let now = self.bisect_refs()?;
-        for (name, id) in &now {
-            match before.refs.get(name) {
-                Some(old) if old == id => {}
-                Some(old) => {
-                    self.run(&["update-ref", name, &old.to_string(), &id.to_string()])?;
-                }
-                None => {
-                    self.run(&["update-ref", "-d", name, &id.to_string()])?;
-                }
+        let mut now = self.bisect_refs()?;
+        let mut wanted = before.refs.clone();
+        let head = "BISECT_HEAD".to_owned();
+        now.extend(self.bisect_head()?.map(|id| (head.clone(), id)));
+        wanted.extend(before.head.map(|id| (head.clone(), id)));
+        let mut input = Vec::new();
+        let mut push = |fields: &[&str]| {
+            for f in fields {
+                input.extend_from_slice(f.as_bytes());
+                input.push(0);
+            }
+        };
+        let names: BTreeSet<&String> = now.keys().chain(wanted.keys()).collect();
+        let mut changes = 0;
+        for name in names {
+            let (old, new) = (now.get(name), wanted.get(name));
+            if old == new {
+                continue;
+            }
+            changes += 1;
+            push(&["option no-deref"]);
+            match (new, old) {
+                (Some(new), Some(old)) => push(&[
+                    &format!("update {name}"),
+                    &new.to_string(),
+                    &old.to_string(),
+                ]),
+                (Some(new), None) => push(&[&format!("create {name}"), &new.to_string()]),
+                (None, Some(old)) => push(&[&format!("delete {name}"), &old.to_string()]),
+                (None, None) => {}
             }
         }
-        for (name, id) in &before.refs {
-            if !now.contains_key(name) {
-                self.run(&["update-ref", name, &id.to_string(), ""])?;
-            }
+        if changes > 0 {
+            self.run_input(&["update-ref", "-z", "--stdin"], &input, &[])?;
         }
         let log = self.git_dir.join("BISECT_LOG");
         match &before.log {
@@ -387,15 +456,62 @@ impl CliBackend {
         }
     }
 
-    /// The revisions that keep a detached HEAD during a bisect: the bisect's refs and its start.
-    fn bisect_kept(&self) -> Result<Vec<String>, EngineError> {
-        let mut kept = vec![format!("--glob={BISECT_PREFIX}*")];
-        let start = self.bisect_file("BISECT_START").unwrap_or_default();
-        let start = String::from_utf8_lossy(&start).trim().to_owned();
-        if let Ok(HeadState::Detached(id)) = self.bisect_start_head(&start) {
+    /// The revisions that keep a detached HEAD during a bisect: the good and skipped marks
+    /// and the start. Not `refs/bisect/<bad>`: git replaces it at the next bad mark (from the
+    /// app or the terminal), so a commit made during the bisect and marked bad would be left
+    /// to that ref alone and lost with it.
+    fn bisect_kept(terms: &BisectTerms, start: &HeadState) -> Vec<String> {
+        let mut kept = vec![
+            format!("--glob={BISECT_PREFIX}{}-*", terms.good),
+            format!("--glob={BISECT_PREFIX}skip-*"),
+        ];
+        if let HeadState::Detached(id) = start {
             kept.push(id.to_string());
         }
-        Ok(kept)
+        kept
+    }
+
+    /// Before a bad mark of `commit`: the bad commit it replaces, saved in a new
+    /// `refs/project/backup/detached-...` if nothing else keeps it (no ref but
+    /// `refs/bisect/<bad>`, not HEAD, not the start), with a warning. Nothing for the other
+    /// marks or the same commit.
+    fn save_replaced_bad(
+        &self,
+        state: &BisectState,
+        request: &BisectMarkRequest,
+    ) -> Result<Vec<(String, Oid)>, EngineError> {
+        let Some(old) = state.bad else {
+            return Ok(Vec::new());
+        };
+        if request.mark != BisectMark::Bad || old == request.commit {
+            return Ok(Vec::new());
+        }
+        let old_hex = old.to_string();
+        let exclude = format!("--exclude={BISECT_PREFIX}{}", state.terms.bad);
+        // Only a full id before `--not`; the terms are ref names (no glob characters).
+        let mut args = vec![
+            "--no-replace-objects",
+            "rev-list",
+            "--max-count=1",
+            &old_hex,
+            "--not",
+            &exclude,
+            "--all",
+        ];
+        let start_hex = match &state.start {
+            HeadState::Detached(id) => Some(id.to_string()),
+            HeadState::Branch(_) => None,
+        };
+        args.extend(start_hex.as_deref());
+        if self.run(&args)?.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Vec::new());
+        }
+        let backup = self.create_backup_ref(
+            "detached",
+            &old_hex,
+            &format!("project: backup of bisect commit {old_hex} before a new bad mark"),
+        )?;
+        Ok(vec![(backup, old)])
     }
 
     /// [`GitOperations::bisect_start`](project_engine::GitOperations::bisect_start).
@@ -435,10 +551,12 @@ impl CliBackend {
         if let Err(e) = marks() {
             return Err(self.undo_step(&Self::drop_bisect, e));
         }
-        let mut kept = vec![format!("--glob={BISECT_PREFIX}*")];
-        if self.head_ref_name()?.is_none() {
-            kept.push(head.to_string());
-        }
+        // A detached start keeps its commit (`git bisect reset` goes back there).
+        let start = match self.head_ref_name()? {
+            Some(name) => HeadState::Branch(name),
+            None => HeadState::Detached(head),
+        };
+        let kept = Self::bisect_kept(&BisectTerms::default(), &start);
         self.bisect_checkout(head, &kept, &Self::drop_bisect)
     }
 
@@ -460,36 +578,73 @@ impl CliBackend {
             .resolve("HEAD")?
             .ok_or_else(|| EngineError::UnknownRev("HEAD".to_owned()))?;
         let before = self.bisect_snapshot()?;
-        let undo = move |repo: &Self| repo.restore_bisect(&before);
+        let saved = self.save_replaced_bad(&state, request)?;
+        // Taken back: the refs as before, then the backup of the replaced bad commit is no
+        // longer needed (it is kept if the refs could not be put back).
+        let pre = saved.clone();
+        let undo = move |repo: &Self| {
+            repo.restore_bisect(&before)?;
+            repo.drop_backups(&pre);
+            Ok(())
+        };
         let args = [word.as_str(), id.as_str()];
-        if state.no_checkout {
+        let mut outcome = if state.no_checkout {
             // Git's own `--no-checkout` bisect: `BISECT_HEAD` moves, HEAD does not.
-            let out = self.bisect_git(&args)?;
+            let out = match self.bisect_git(&args) {
+                Ok(out) => out,
+                Err(e) => return Err(self.undo_step(&undo, e)),
+            };
             if !mark_succeeded(&out) {
                 return Err(self.undo_step(&undo, bisect_failure(&args, &out)));
             }
-            return Ok(RestoreOutcome::default());
-        }
-        self.set_bisect_head(&head)?;
-        let out = match self.bisect_git(&args) {
-            Ok(out) => out,
-            Err(e) => {
-                let _ = self.delete_bisect_head();
+            RestoreOutcome::default()
+        } else {
+            // A `BISECT_HEAD` left by a crash is replaced too: the snapshot has it for the undo.
+            if let Err(e) = self.set_bisect_head(&head) {
                 return Err(self.undo_step(&undo, e));
             }
+            let out = match self.bisect_git(&args) {
+                Ok(out) => out,
+                Err(e) => {
+                    let _ = self.delete_bisect_head();
+                    return Err(self.undo_step(&undo, e));
+                }
+            };
+            if !mark_succeeded(&out) {
+                let _ = self.delete_bisect_head();
+                return Err(self.undo_step(&undo, bisect_failure(&args, &out)));
+            }
+            let kept = Self::bisect_kept(&state.terms, &state.start);
+            self.bisect_checkout(head, &kept, &undo)?
         };
-        if !mark_succeeded(&out) {
-            let _ = self.delete_bisect_head();
-            return Err(self.undo_step(&undo, bisect_failure(&args, &out)));
+        for (backup, id) in saved.into_iter().rev() {
+            outcome.warnings.insert(
+                0,
+                msg!(
+                    "engine-bisect-bad-saved",
+                    commit = id.short(),
+                    backup = backup.as_str()
+                ),
+            );
+            outcome.backups.insert(0, backup);
         }
-        let kept = self.bisect_kept()?;
-        self.bisect_checkout(head, &kept, &undo)
+        Ok(outcome)
     }
 
     /// [`GitOperations::bisect_reset`](project_engine::GitOperations::bisect_reset).
     pub(super) fn reset_bisect(&mut self) -> Result<RestoreOutcome, EngineError> {
         if self.operation() != Some(Operation::Bisect) {
             return Err(not_bisecting("bisect.reset"));
+        }
+        // A start branch whose name is not UTF-8 cannot be checked out exactly: refused
+        // before anything changes (the lossy name could be another branch).
+        if let Some(raw) = self.bisect_start_bytes()
+            && std::str::from_utf8(&raw).is_err()
+        {
+            return Err(EngineError::NotAllowed(msg!(
+                "engine-bisect-start-not-utf8",
+                name = String::from_utf8_lossy(&raw).into_owned()
+            )));
         }
         let state = self
             .read_bisect()?
@@ -559,7 +714,10 @@ impl CliBackend {
         // Only full ids before `--not`: nothing git could read as an option.
         let mut args = vec!["--no-replace-objects", "rev-list"];
         args.extend(tips_hex.iter().map(String::as_str));
-        args.extend(["--not", "--branches", "--tags", "--remotes"]);
+        let backups_glob = format!("--glob={BACKUP_PREFIX}*");
+        // A backup made during the bisect (a detached HEAD left, a bad commit replaced) keeps
+        // its commits already: no second one.
+        args.extend(["--not", "--branches", "--tags", "--remotes", &backups_glob]);
         let start_hex = start.map(|id| id.to_string());
         args.extend(start_hex.as_deref());
         let out = self.run(&args)?;

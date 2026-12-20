@@ -298,12 +298,9 @@ fn repo_with_non_utf8_branch() -> (Repo, Vec<Oid>) {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "bug: BISECT_START is read with from_utf8_lossy, so `bisect.reset` checks out the \
-            branch `topic-\u{fffd}` instead of `topic-\\xff`"]
-// Bug (crates/git/src/backend/bisect.rs, `read_bisect`/`bisect_start_head`): the raw
-// `BISECT_START` bytes go through `String::from_utf8_lossy`, `\xff` becomes U+FFFD and the
-// existing branch `topic-\u{fffd}` is taken as the start: the reset switches to it (and to its
-// commit `c2`). Expected: the bytes kept (back to `topic-\xff`) or a refusal, nothing changed.
+// A lossy reading of `BISECT_START` (`\xff` as U+FFFD) would take the existing branch
+// `topic-\u{fffd}` as the start and switch to it: the bytes kept (back to `topic-\xff`) or a
+// refusal, nothing changed.
 fn a_start_branch_with_a_non_utf8_name_is_restored_or_refused_never_swapped() {
     let (repo, ids) = repo_with_non_utf8_branch();
     let (r, mut s) = open(&repo);
@@ -478,12 +475,9 @@ fn repo_with_leftover_bisect_head() -> (Repo, Vec<Oid>, Oid) {
 }
 
 #[test]
-#[ignore = "bug: a leftover BISECT_HEAD is read as a `--no-checkout` bisect, so `bisect.reset` \
-            reports `head: main` but leaves HEAD detached on the commit being tested"]
-// Bug (crates/git/src/backend/bisect.rs, `read_bisect`: `no_checkout = BISECT_HEAD exists`): a
-// `BISECT_HEAD` the app left behind is taken for git's `--no-checkout` mode, so `reset_bisect`
-// skips the checkout of the start and `git bisect reset` only removes the state. The app could
-// tell the two apart from `BISECT_LOG` (git logs `git bisect start '--no-checkout' ...`).
+// A `BISECT_HEAD` the app left behind is not git's `--no-checkout` mode (`BISECT_LOG` has no
+// `'--no-checkout'` in the start line): the reset checks out the start, as in any bisect the
+// app started.
 fn a_bisect_head_left_by_a_crash_is_read_and_the_reset_goes_back_to_the_branch() {
     let (repo, ids, tested) = repo_with_leftover_bisect_head();
     let next = repo.rev("BISECT_HEAD");
@@ -507,11 +501,8 @@ fn a_bisect_head_left_by_a_crash_is_read_and_the_reset_goes_back_to_the_branch()
 }
 
 #[test]
-#[ignore = "bug: a leftover BISECT_HEAD is read as a `--no-checkout` bisect, so `bisect.mark` \
-            moves only BISECT_HEAD and the worktree stays on the previous commit"]
-// Same bug as above, seen by `bisect.mark`: the mark goes through the `--no-checkout` path,
-// git moves `BISECT_HEAD`, HEAD and the files stay on the commit tested before the crash while
-// `bisect.status` names another one as `current`.
+// The same leftover seen by `bisect.mark`: the mark checks out the next commit to test, it
+// does not only move `BISECT_HEAD`.
 fn a_bisect_head_left_by_a_crash_does_not_leave_the_next_step_unchecked_out() {
     let (repo, _ids, _tested) = repo_with_leftover_bisect_head();
     let (r, mut s) = open(&repo);
@@ -524,6 +515,29 @@ fn a_bisect_head_left_by_a_crash_does_not_leave_the_next_step_unchecked_out() {
         current,
         "HEAD was not moved to the commit to test"
     );
+    assert!(!repo.path().join(".git/BISECT_HEAD").exists());
+}
+
+#[test]
+fn a_bisect_head_left_by_a_crash_is_put_back_when_a_step_is_refused() {
+    let (repo, _ids, _tested) = repo_with_leftover_bisect_head();
+    let (r, mut s) = open(&repo);
+    let shown = status(&r, &mut s);
+    let leftover = repo.rev("BISECT_HEAD");
+    // A local change the next checkout would overwrite: the step is refused, nothing changed,
+    // `BISECT_HEAD` included.
+    std::fs::write(repo.path().join("f.txt"), "local\n").unwrap();
+    let before = git_state(&repo);
+    let e = err(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+    assert!(matches!(e, EngineError::CheckoutConflict { .. }), "{e}");
+    assert_eq!(git_state(&repo), before);
+    assert_eq!(repo.rev("BISECT_HEAD"), leftover);
+    assert_eq!(status(&r, &mut s), shown);
+    // Without the change the same mark goes on and checks the next commit out.
+    std::fs::remove_file(repo.path().join("f.txt")).unwrap();
+    repo.git(&["checkout", "--", "f.txt"]);
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+    assert_eq!(head(&repo), out["bisect"]["current"].as_str().unwrap());
     assert!(!repo.path().join(".git/BISECT_HEAD").exists());
 }
 

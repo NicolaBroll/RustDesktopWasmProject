@@ -486,7 +486,9 @@ bisect (a bisect started from the terminal, also with its own terms, is read and
 every checkout is the app's safe one: a step that would overwrite local changes is refused as for
 `commit.checkout` (`CheckoutConflict`) and the mark is taken back; `stash.push` is allowed during a
 bisect, so the step can be retried after it. `start` is refused during any operation in progress;
-`reset` is refused (the bisect goes on) if the start cannot be checked out. No journal entries;
+`reset` is refused (the bisect goes on) if the start cannot be checked out (also a start branch
+whose name is not UTF-8). Commits made during the bisect are saved in `refs/project/backup/` when
+HEAD leaves them or a new bad mark replaces them (`backups` in the result). No journal entries;
 undo, redo and the other writes stay refused during the bisect. Details in
 [impl-docs/git/bisect.md](impl-docs/git/bisect.md).
 

@@ -148,8 +148,8 @@ impl MemoryBackend {
     }
 
     /// Checks out the commit to test after a change of the marks (nothing if HEAD is there,
-    /// or at the end). The commits of the bisect and the start keep a detached HEAD: no backup
-    /// for leaving one of them.
+    /// or at the end). The good and skipped commits and the start keep a detached HEAD: no
+    /// backup for leaving one of them. Not the bad one: the next bad mark replaces it.
     fn bisect_step(&mut self) -> Result<RestoreOutcome, EngineError> {
         let Some(record) = self.bisect_record() else {
             return Ok(RestoreOutcome::default());
@@ -161,7 +161,6 @@ impl MemoryBackend {
             return Ok(RestoreOutcome::default());
         }
         let mut kept: Vec<Oid> = record.good.clone();
-        kept.extend(record.bad);
         kept.extend(record.skipped.iter().copied());
         kept.extend(self.start_target(&record.start));
         let target = HeadState::Detached(next);
@@ -217,15 +216,68 @@ impl MemoryBackend {
             return Err(EngineError::UnknownRev(request.commit.to_string()));
         }
         let id = request.commit;
+        let replaced = record
+            .bad
+            .filter(|old| request.mark == BisectMark::Bad && *old != id);
         match request.mark {
             BisectMark::Bad => record.bad = Some(id),
             BisectMark::Good if !record.good.contains(&id) => record.good.push(id),
             BisectMark::Skip if !record.skipped.contains(&id) => record.skipped.push(id),
             BisectMark::Good | BisectMark::Skip => {}
         }
+        let kept: Vec<Oid> = record
+            .good
+            .iter()
+            .chain(record.skipped.iter())
+            .copied()
+            .chain(self.start_target(&record.start))
+            .chain(self.head_target())
+            .collect();
+        // The bad commit the mark replaces, if nothing else keeps it (a commit given by id):
+        // saved, as the `CliBackend` does before git replaces `refs/bisect/<bad>`.
+        let save = replaced.filter(|old| !self.held_with(&kept).contains(old));
         let before = self.bisect_state.replace(record);
-        self.bisect_step()
-            .inspect_err(|_| self.bisect_state = before)
+        let mut outcome = self
+            .bisect_step()
+            .inspect_err(|_| self.bisect_state = before)?;
+        if let Some(old) = save {
+            let backup = self.next_detached_backup();
+            self.commit_backups.push((backup.clone(), old));
+            outcome.warnings.insert(
+                0,
+                msg!(
+                    "engine-bisect-bad-saved",
+                    commit = old.short(),
+                    backup = backup.as_str()
+                ),
+            );
+            outcome.backups.insert(0, backup);
+        }
+        Ok(outcome)
+    }
+
+    /// The commits that branches, tags, remote branches, backups and `kept` keep.
+    fn held_with(&self, kept: &[Oid]) -> BTreeSet<Oid> {
+        self.reachable_from(
+            self.refs
+                .iter()
+                .filter(|(name, _)| [HEADS, TAGS, REMOTES].iter().any(|p| name.starts_with(p)))
+                .map(|(_, entry)| entry.target)
+                .chain(self.commit_backups.iter().map(|(_, id)| *id))
+                .chain(kept.iter().copied()),
+        )
+    }
+
+    /// A new `refs/project/backup/detached-<n>`.
+    fn next_detached_backup(&self) -> String {
+        let prefix = format!("{BACKUP_PREFIX}detached-");
+        let n = self
+            .commit_backups
+            .iter()
+            .filter(|(b, _)| b.starts_with(&prefix))
+            .count()
+            + 1;
+        format!("{prefix}{n}")
     }
 
     pub(super) fn reset_bisect(&mut self) -> Result<RestoreOutcome, EngineError> {
@@ -253,12 +305,12 @@ impl MemoryBackend {
             .chain(record.skipped.iter())
             .copied()
             .collect();
-        let held = self.reachable_from(
-            self.refs
-                .iter()
-                .filter(|(name, _)| [HEADS, TAGS, REMOTES].iter().any(|p| name.starts_with(p)))
-                .map(|(_, entry)| entry.target)
-                .chain(self.start_target(&record.start)),
+        // A backup made during the bisect keeps its commits already: no second one.
+        let held = self.held_with(
+            &self
+                .start_target(&record.start)
+                .into_iter()
+                .collect::<Vec<_>>(),
         );
         let lost: Vec<Oid> = tips.into_iter().filter(|id| !held.contains(id)).collect();
         let mut kept = kept;
@@ -271,14 +323,7 @@ impl MemoryBackend {
             )?;
         }
         for id in lost {
-            let prefix = format!("{BACKUP_PREFIX}detached-");
-            let n = self
-                .commit_backups
-                .iter()
-                .filter(|(b, _)| b.starts_with(&prefix))
-                .count()
-                + 1;
-            let backup = format!("{prefix}{n}");
+            let backup = self.next_detached_backup();
             self.commit_backups.push((backup.clone(), id));
             outcome.warnings.push(msg!(
                 "engine-bisect-saved",

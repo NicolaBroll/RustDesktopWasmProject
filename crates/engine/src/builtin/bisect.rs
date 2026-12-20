@@ -14,7 +14,7 @@ use crate::{
     BisectMark, BisectMarkRequest, BisectStart, BisectState, EngineError, GitBackend, HeadState,
     Message, RestoreOutcome, Session, bisect_unreadable, check_bisect_start, check_bisecting,
 };
-use project_domain::{Oid, Status};
+use project_domain::{Head, Oid, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,10 @@ pub struct BisectStepResult {
     /// checkout; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
+    /// Every backup the step made, `backup` first: also the previous bad commit that nothing
+    /// else keeps, saved before a new bad mark replaces `refs/bisect/<bad>`. Usually empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backups: Vec<String>,
     /// The state re-read after the command; `null` if it could not be re-read.
     pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,8 +80,9 @@ pub struct BisectStepResult {
 /// Result of `bisect.reset`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BisectResetResult {
-    /// Where HEAD went back: the start of the bisect, `{"branch": "refs/heads/main"}` or
-    /// `{"detached": "<id>"}`.
+    /// Where HEAD is after the reset, re-read: the start of the bisect,
+    /// `{"branch": "refs/heads/main"}` or `{"detached": "<id>"}` (HEAD as it is if a
+    /// `--no-checkout` bisect never moved it; the start if HEAD cannot be re-read).
     pub head: HeadState,
     /// The first bad commit the bisect had found, `null` if it had not ended.
     pub first_bad: Option<Oid>,
@@ -127,7 +132,8 @@ fn step_result(repo: &dyn GitBackend, outcome: RestoreOutcome, marked: Option<Oi
         bisect_error,
         marked,
         warnings: outcome.warnings,
-        backup: outcome.backups.into_iter().next(),
+        backup: outcome.backups.first().cloned(),
+        backups: outcome.backups,
         status,
         status_error,
     }))
@@ -209,9 +215,14 @@ pub(super) fn bisect_reset(s: &mut Session, _: BisectNoParams) -> Out {
         .bisect_state()?
         .ok_or_else(|| bisect_unreadable("BISECT_START"))?;
     let outcome = repo.bisect_reset()?;
+    let head = match repo.head() {
+        Ok(Head::Branch { name, .. }) => HeadState::Branch(format!("refs/heads/{name}")),
+        Ok(Head::Detached(id)) => HeadState::Detached(id),
+        Err(_) => state.start,
+    };
     let (status, status_error) = reread(repo.status());
     Ok(to_json(BisectResetResult {
-        head: state.start,
+        head,
         first_bad: state.first_bad,
         warnings: outcome.warnings,
         backups: outcome.backups,

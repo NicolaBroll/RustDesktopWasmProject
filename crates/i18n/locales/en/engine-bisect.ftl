@@ -9,3 +9,5 @@ engine-bisect-hook = git reported an error after the checkout, but HEAD is on th
 engine-bisect-log = the bisect log could not be put back ({ $error })
 engine-bisect-undo-failed = { $error }. Taking the step back failed too ({ $undo }): check the bisect with `git bisect log` from the terminal
 engine-bisect-saved = the commit { $commit } of the bisect is on no branch, tag or remote branch: saved in `{ $backup }` before the bisect ended. Create a branch there (`branch.create` with `start`) to keep it
+engine-bisect-bad-saved = the commit { $commit }, marked bad before, is on no branch, tag or remote branch: saved in `{ $backup }` before the new bad mark replaces it. Create a branch there (`branch.create` with `start`) to keep it
+engine-bisect-start-not-utf8 = the branch `{ $name }` the bisect started from has a name that is not valid UTF-8 and cannot be checked out exactly: nothing changed, the bisect goes on. End it from the terminal with `git bisect reset`

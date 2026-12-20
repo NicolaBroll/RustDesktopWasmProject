@@ -1438,9 +1438,13 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   commits nothing else keeps. `MemoryBackend` models it (`bisect_from_terminal`). Docs in
   `impl-docs/git/bisect.md`, `cli.md`, README; integration tests in `crates/git/tests/bisect.rs`,
   scenarios (`8124a07`) in `crates/git/tests/bisect_scenarios.rs` (hooks path, submodules,
-  sparse checkout, a deleted start branch, replay, races, 2,000 commits, autocrlf; three ignored
-  tests show engine bugs: a non-UTF-8 start branch, a leftover `BISECT_HEAD` read as
-  `--no-checkout`). UI (`crate::bisect`, `view/bisect_view.rs`): commit menu "Bisect: start here
+  sparse checkout, a deleted start branch, replay, races, 2,000 commits, autocrlf, a non-UTF-8
+  start branch, a `BISECT_HEAD` left by a crash). Fixes from the safety review and the scenarios
+  (engine): `refs/bisect/<bad>` no longer counts as keeping a detached HEAD and a replaced bad
+  commit nothing else keeps is saved before the new bad mark (step result `backups`, additive);
+  a leftover `BISECT_HEAD` is told from `--no-checkout` by `BISECT_LOG`; `BISECT_START` read as
+  bytes (a non-UTF-8 start branch: `reset` refused, nothing changed); the undo of a refused mark
+  is one `update-ref --stdin` transaction; `bisect.reset`'s `head` is HEAD re-read. UI (`crate::bisect`, `view/bisect_view.rs`): commit menu "Bisect: start here
   as bad…/good…" (dialog with the other end: tags, branches or ids, several good ones; "Refs…"
   fills it; refusals inline), during a bisect "Bisect: mark as good/bad/skipped" on any commit;
   the operation panel (in place of the merge banner) reads `bisect.status` once per status:

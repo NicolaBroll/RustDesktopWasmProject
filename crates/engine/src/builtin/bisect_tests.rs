@@ -466,3 +466,80 @@ fn a_git_refusal_of_a_mark_takes_it_back() {
     assert!(matches!(e, EngineError::InvalidParams { .. }), "{e}");
     assert_eq!(status(&r, &mut s), before);
 }
+
+/// `linear(8)` and 9, a child of 4 on no branch, then a bisect started from the terminal on
+/// `main` with HEAD detached on 9 (a fix made during the bisect).
+fn with_fix_on_detached_head() -> MemoryBackend {
+    let mut repo = linear(8);
+    commit(
+        &mut repo,
+        9,
+        Some(4),
+        "c9",
+        &[("f.txt", Some("4\n"), "9\n")],
+    );
+    repo.bisect_from_terminal("good", "bad");
+    repo.detach_head(oid(9));
+    repo
+}
+
+#[test]
+fn a_commit_marked_bad_and_then_replaced_by_another_bad_mark_is_never_lost() {
+    let (r, mut s) = opened_with(with_fix_on_detached_head());
+    run(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "good", "rev": id(1) }),
+    );
+    // The fix marked bad: `refs/bisect/bad` does not keep it, the step that leaves it saves it.
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+    assert_eq!(out["marked"], id(9));
+    assert_eq!(out["backup"], "refs/project/backup/detached-1");
+    assert_eq!(out["backups"], json!(["refs/project/backup/detached-1"]));
+    // Another bad mark replaces it: already saved, no second backup, nor at the reset.
+    let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+    assert_eq!(out["backups"], Value::Null, "{out}");
+    let out = run(&r, &mut s, "bisect.reset", json!({}));
+    assert_eq!(out["backups"], json!([]), "{out}");
+    assert_eq!(out["head"], json!({ "branch": "refs/heads/main" }));
+    let backups = run(&r, &mut s, "backup.list", json!({}));
+    assert!(backups.to_string().contains(&id(9)), "{backups}");
+}
+
+#[test]
+fn a_bad_commit_given_by_id_that_nothing_keeps_is_saved_before_a_new_bad_mark() {
+    let mut repo = linear(8);
+    commit(
+        &mut repo,
+        9,
+        Some(4),
+        "c9",
+        &[("f.txt", Some("4\n"), "9\n")],
+    );
+    let (r, mut s) = opened_with(repo);
+    run(
+        &r,
+        &mut s,
+        "bisect.start",
+        json!({ "bad": id(9), "good": [id(1)] }),
+    );
+    let out = run(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "bad", "rev": id(2) }),
+    );
+    assert_eq!(out["backups"], json!(["refs/project/backup/detached-1"]));
+    assert_eq!(out["warnings"][0]["key"], "engine-bisect-bad-saved");
+    // The same bad commit again: nothing to save; the reset makes no second backup.
+    let out = run(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "bad", "rev": id(2) }),
+    );
+    assert_eq!(out["backups"], Value::Null, "{out}");
+    let out = run(&r, &mut s, "bisect.reset", json!({}));
+    assert_eq!(out["backups"], json!([]), "{out}");
+}

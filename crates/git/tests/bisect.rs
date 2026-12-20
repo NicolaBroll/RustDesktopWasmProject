@@ -394,7 +394,36 @@ fn a_terminal_bisect_with_paths_or_without_checkout_is_read_as_git_keeps_it() {
     assert_eq!(out["bisect"]["current"], ids[5].to_string());
     assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert_eq!(repo.git(&["rev-parse", "BISECT_HEAD"]), ids[5].to_string());
-    run(&r, &mut s, "bisect.reset", json!({}));
+    let out = run(&r, &mut s, "bisect.reset", json!({}));
+    assert_eq!(out["head"], json!({ "branch": "refs/heads/main" }));
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert!(!repo.path().join(".git/BISECT_HEAD").exists());
+
+    // A path named `--no-checkout` (after `--`) is not the option: a `BISECT_HEAD` there is
+    // a step left unfinished, the commit to test is checked out at the next mark.
+    repo.git(&[
+        "bisect",
+        "start",
+        &bad,
+        &good,
+        "--",
+        "--no-checkout",
+        "f.txt",
+    ]);
+    let tested = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&[
+        "update-ref",
+        "--no-deref",
+        "BISECT_HEAD",
+        &ids[1].to_string(),
+    ]);
+    let (r, mut s) = open(&repo);
+    let state = status(&r, &mut s);
+    assert_eq!(state["no_checkout"], false);
+    assert_eq!(state["current"], ids[1].to_string());
+    assert_ne!(tested, ids[1].to_string());
+    let out = run(&r, &mut s, "bisect.reset", json!({}));
+    assert_eq!(out["head"], json!({ "branch": "refs/heads/main" }));
     assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert!(!repo.path().join(".git/BISECT_HEAD").exists());
 }
@@ -580,7 +609,7 @@ fn walk_in(
 }
 
 #[test]
-fn a_commit_made_during_the_bisect_is_saved_by_the_reset() {
+fn a_commit_made_during_the_bisect_is_saved_when_head_leaves_it() {
     let repo = Repo::new();
     let ids = linear(&repo, 8);
     let (r, mut s) = open(&repo);
@@ -590,24 +619,132 @@ fn a_commit_made_during_the_bisect_is_saved_by_the_reset() {
         "bisect.start",
         json!({ "good": [ids[0].to_string()] }),
     );
-    // A fix tried from the terminal on the detached HEAD, then marked bad.
+    // A fix tried from the terminal on the detached HEAD, then marked bad: `refs/bisect/bad`
+    // does not count as keeping it (git replaces it at the next bad mark), so the step that
+    // leaves it saves it.
     let fix = repo.commit_file("fix.txt", "try\n", "fix");
     let out = run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
     assert_eq!(out["marked"], fix.to_string());
-    let out = run(&r, &mut s, "bisect.reset", json!({}));
-    let backups = out["backups"].as_array().unwrap();
-    assert_eq!(backups.len(), 1, "{out}");
-    let backup = backups[0].as_str().unwrap();
+    let backup = out["backup"].as_str().expect("the fix saved").to_owned();
     assert!(
         backup.starts_with("refs/project/backup/detached-"),
         "{backup}"
     );
-    assert_eq!(repo.rev(backup), fix);
+    assert_eq!(out["backups"], json!([&backup]));
+    assert_eq!(repo.rev(&backup), fix);
+    // The reset makes no second backup of it.
+    let out = run(&r, &mut s, "bisect.reset", json!({}));
+    assert_eq!(out["backups"], json!([]), "{out}");
+    assert_eq!(repo.rev(&backup), fix);
+    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+}
+
+#[test]
+fn a_commit_marked_bad_and_then_replaced_by_another_bad_mark_is_never_lost() {
+    let repo = Repo::new();
+    let ids = linear(&repo, 8);
+    let (r, mut s) = open(&repo);
+    run(
+        &r,
+        &mut s,
+        "bisect.start",
+        json!({ "good": [ids[0].to_string()] }),
+    );
+    let fix = repo.commit_file("fix.txt", "try\n", "fix");
+    run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+    // Another bad mark: git replaces `refs/bisect/bad`, the fix stays saved.
+    let current = status(&r, &mut s)["current"].clone();
+    assert_ne!(current, fix.to_string());
+    run(&r, &mut s, "bisect.mark", json!({ "mark": "bad" }));
+    assert_ne!(repo.rev("refs/bisect/bad"), fix);
+    run(&r, &mut s, "bisect.reset", json!({}));
+    let holders = repo.git(&["for-each-ref", "--contains", &fix.to_string()]);
     assert!(
-        out["warnings"].to_string().contains("engine-bisect-saved"),
+        holders.contains("refs/project/backup/detached-"),
+        "the fix is lost: {holders:?}"
+    );
+}
+
+#[test]
+fn a_bad_commit_given_by_id_that_nothing_keeps_is_saved_before_a_new_bad_mark() {
+    let repo = Repo::new();
+    let ids = linear(&repo, 8);
+    // `side`: a child of c4 on no branch (from the reflog, say), given as the bad commit.
+    repo.git(&["checkout", "-q", "--detach", &ids[3].to_string()]);
+    let side = repo.commit_file("side.txt", "x\n", "side");
+    repo.git(&["checkout", "-q", "main"]);
+    let (r, mut s) = open(&repo);
+    run(
+        &r,
+        &mut s,
+        "bisect.start",
+        json!({ "bad": side.to_string(), "good": [ids[0].to_string()] }),
+    );
+    // A bad mark of c2 replaces `refs/bisect/bad`: `side` is saved first, with a warning.
+    let out = run(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "bad", "rev": ids[1].to_string() }),
+    );
+    let backups = out["backups"].as_array().unwrap();
+    assert_eq!(backups.len(), 1, "{out}");
+    let backup = backups[0].as_str().unwrap();
+    assert_eq!(repo.rev(backup), side);
+    assert!(
+        out["warnings"]
+            .to_string()
+            .contains("engine-bisect-bad-saved"),
         "{out}"
     );
-    assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    // The same bad commit again: nothing to save.
+    let out = run(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "bad", "rev": ids[1].to_string() }),
+    );
+    assert_eq!(out["backups"], Value::Null, "{out}");
+    run(&r, &mut s, "bisect.reset", json!({}));
+    assert_eq!(repo.rev(backup), side);
+}
+
+#[test]
+fn a_refused_bad_mark_takes_the_backup_of_the_replaced_bad_commit_back() {
+    let repo = Repo::new();
+    let ids = linear(&repo, 8);
+    repo.git(&["checkout", "-q", "--detach", &ids[3].to_string()]);
+    let side = repo.commit_file("side.txt", "x\n", "side");
+    repo.git(&["checkout", "-q", "main"]);
+    let (r, mut s) = open(&repo);
+    run(
+        &r,
+        &mut s,
+        "bisect.start",
+        json!({ "bad": side.to_string(), "good": [ids[0].to_string()] }),
+    );
+    let before = git_state(&repo);
+    let backups_before = repo.git(&["for-each-ref", "refs/project/backup/"]);
+    // The good commit marked bad: git refuses, the mark and the backup are taken back.
+    let e = err(
+        &r,
+        &mut s,
+        "bisect.mark",
+        json!({ "mark": "bad", "rev": ids[0].to_string() }),
+    );
+    assert!(
+        matches!(
+            e,
+            EngineError::Git { .. } | EngineError::GitWithReason { .. }
+        ),
+        "{e}"
+    );
+    assert_eq!(git_state(&repo), before);
+    assert_eq!(
+        repo.git(&["for-each-ref", "refs/project/backup/"]),
+        backups_before
+    );
+    assert_eq!(repo.rev("refs/bisect/bad"), side);
 }
 
 #[test]

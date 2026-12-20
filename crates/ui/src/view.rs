@@ -28,6 +28,7 @@ use project_i18n::tr;
 
 mod auto_fetch_view;
 mod backup_view;
+mod bisect_view;
 mod branches;
 mod clone_view;
 mod commits;
@@ -59,6 +60,8 @@ mod worktree_view;
 pub(crate) use auto_fetch_view::auto_fetch_notice;
 use auto_fetch_view::{offline_badge, offline_hint};
 pub(crate) use backup_view::{backup_dialog, backup_panel, backups_view};
+use bisect_view::bisect_items;
+pub(crate) use bisect_view::{bisect_dialog, bisect_panel};
 pub(crate) use branches::branch_dialog;
 pub(crate) use clone_view::clone_dialog;
 use clone_view::create_buttons;

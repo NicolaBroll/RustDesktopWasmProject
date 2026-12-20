@@ -14,6 +14,7 @@
 
 mod auto_fetch;
 mod backup;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
@@ -187,6 +188,8 @@ enum Action {
     Backup(backup::Action),
     /// The reflog view (S71): list, paging, recovery.
     Reflog(reflog::Action),
+    /// Bisect (S70): the start dialog, the marks, the end.
+    Bisect(bisect::Action),
     /// The files of a commit (S69): the tree in the details panel, a file read-only.
     Tree(tree::Action),
     /// Restoring a file as it is in a commit, or before it (S69).
@@ -297,6 +300,10 @@ enum Request {
     Backup(u64),
     /// `repo.reflog` with the request number of [`reflog::ReflogBox`].
     Reflog(u64, u64),
+    /// `bisect.status`: the bisect in progress for the panel and the graph.
+    BisectStatus(u64),
+    /// `bisect.start`/`bisect.mark`/`bisect.reset` (the state is in [`bisect::BisectBox`]).
+    Bisect(u64, bisect::Op),
     /// `repo.tree`/`file.show` with the request number of [`tree::TreeBox`].
     Tree(u64, u64),
     /// `file.restore`, without or with `confirm` (the phase is in [`restore::RestoreBox`]).
@@ -374,6 +381,8 @@ struct RepoView {
     backups: backup::BackupBox,
     /// The reflog (`repo.reflog`), in place of the graph when open (S71).
     reflog: reflog::ReflogBox,
+    /// The bisect in progress (`bisect.status`), the start dialog and the step on its way.
+    bisect: bisect::BisectBox,
     /// The files of a commit browsed in the details panel and the file open from it (S69).
     tree: tree::TreeBox,
     /// Restoring a file from a commit (S69): check, confirmation, submission.
@@ -442,6 +451,7 @@ impl RepoView {
             file: file::FileBox::default(),
             backups: backup::BackupBox::default(),
             reflog: reflog::ReflogBox::default(),
+            bisect: bisect::BisectBox::default(),
             tree: tree::TreeBox::default(),
             restore: restore::RestoreBox::default(),
             search: search::SearchBox::default(),
@@ -465,6 +475,9 @@ impl RepoView {
             &mut self.labels,
             stashes.iter().map(|s| (s.base, s.name.as_str())),
         );
+        if let Some(state) = self.bisect.state() {
+            graph::add_bisect_labels(&mut self.labels, bisect::badges(state));
+        }
     }
 
     /// New repo status, from `repo.status` or a write. Without changes the changes
@@ -514,6 +527,7 @@ impl RepoView {
             || self.worktrees.modal_open()
             || self.backups.modal_open()
             || self.restore.modal_open()
+            || self.bisect.modal_open()
     }
 
     /// The commit the details panel is about: the backup shown while the backups view is open,
@@ -855,6 +869,7 @@ impl Tab {
             Action::Compare(action) => self.apply_compare(action),
             Action::Backup(action) => self.apply_backup(action),
             Action::Reflog(action) => self.apply_reflog(action),
+            Action::Bisect(action) => self.apply_bisect(action),
             Action::Tree(action) => self.apply_tree(action),
             Action::Restore(action) => self.apply_restore(action),
         }
@@ -1319,6 +1334,7 @@ impl Tab {
             | Request::Rebase(g)
             | Request::Reset(g)
             | Request::Undo(g)
+            | Request::Bisect(g, _)
                 if submodule::moves_submodules(&done.command) && done.result.is_ok() =>
             {
                 Some(g)
@@ -1465,6 +1481,9 @@ impl Tab {
             Request::Backup(generation) => self.receive_backup(generation, done),
             // The reflog has its own error, in its view.
             Request::Reflog(generation, seq) => self.receive_reflog(generation, seq, done),
+            // The bisect has its own error, in the panel.
+            Request::BisectStatus(generation) => self.receive_bisect_status(generation, done),
+            Request::Bisect(generation, op) => self.receive_bisect(generation, op, done),
             // The tree and the file show their errors in their view.
             Request::Tree(generation, seq) => self.receive_tree(generation, seq, done),
             Request::Restore(generation) => self.receive_restore(generation, done),
@@ -1701,6 +1720,8 @@ impl Tab {
             | Request::Backups(..)
             | Request::Backup(..)
             | Request::Reflog(..)
+            | Request::BisectStatus(..)
+            | Request::Bisect(..)
             | Request::Tree(..)
             | Request::Restore(..)
             | Request::Identity => {}
@@ -1855,7 +1876,11 @@ impl Tab {
         {
             let can_write = !writing && !repo.modal_open() && !repo.merge.busy();
             egui::Panel::top("operation").show(ui, |ui| {
-                merge_view::banner(ui, repo, operation, can_write, actions);
+                if operation == project_domain::Operation::Bisect {
+                    view::bisect_panel(ui, repo, can_write && !repo.bisect.busy(), actions);
+                } else {
+                    merge_view::banner(ui, repo, operation, can_write, actions);
+                }
             });
         }
         // Conflicted files that no operation in progress explains: a stash applied with
@@ -1955,6 +1980,9 @@ impl Tab {
         }
         if let Some(dialog) = repo.merge.dialog() {
             merge_view::merge_dialog(ctx, repo, dialog, actions);
+        }
+        if let Some(dialog) = repo.bisect.dialog() {
+            view::bisect_dialog(ctx, repo, dialog, actions);
         }
         if let Some(editor) = repo.rebase.editor() {
             view::rebase_editor(ctx, editor, actions);

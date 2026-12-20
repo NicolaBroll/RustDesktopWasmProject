@@ -18,6 +18,9 @@ mod session;
 mod test_util;
 
 pub use builtin::backup::{BackupDeleteParams, BackupDeleteResult, BackupListResult};
+pub use builtin::bisect::{
+    BisectMarkParams, BisectNoParams, BisectResetResult, BisectStartParams, BisectStepResult,
+};
 pub use builtin::branch::{
     BranchCheckoutParams, BranchCheckoutResult, BranchCreateParams, BranchCreateResult,
     BranchDeleteParams, BranchDeleteResult, BranchRenameParams, BranchRenameResult,

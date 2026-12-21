@@ -6,8 +6,21 @@ All notable changes to BinariGit. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-21
+
+Reading diffs, recovery and investigation. Diffs can ignore whitespace and show more context,
+and the code is coloured by language; every backup the app saved can be listed, recovered and
+cleaned up; the files of any commit can be browsed, viewed and restored; the reflog brings back
+commits lost outside the app; bisect finds the commit that introduced a problem. The git name
+and email can be set from the settings.
+
 ### Added
 
+- Git identity: Settings → "Git" sets the name and email of the commits, for all repositories
+  or only for the open one, and says where the value in use comes from (also when an
+  environment variable overrides it). A commit, merge, cherry-pick, revert, rebase, stash or
+  annotated tag that fails because no identity is set offers "Set name and email…"; the commit
+  message is kept. New commands `config.identity` and `config.set_identity`.
 - Bisect: find the commit that introduced a problem. In the graph's commit menu, "Bisect: start
   here as bad…" (or "…as good…") asks for the other end (a tag, branch or commit id); the app
   then checks out the commits in between one at a time, and the panel under the toolbar says how
@@ -31,7 +44,6 @@ All notable changes to BinariGit. The format follows
   later; very large files and very long lines stay plain. Settings → General → "Colour the code
   in diffs" turns it off. In the dark theme the changed words of a line are a little less
   bright, so their text reads better.
-
 - Backups: File → "Backups…" lists the copies the app saved before an operation that could
   lose work (amend, discard, undo, a deleted branch, a pull, a rebase...), newest first, with
   what saved them, when, and whether a branch already holds the commit. The selected one shows
@@ -56,6 +68,28 @@ All notable changes to BinariGit. The format follows
   selected entry shows its commit and files; "Create a branch here…", "Check out this commit…"
   and "Reset «branch» to here…" bring it back. "Load more" reads older entries. New command
   `repo.reflog`.
+
+### Packages
+
+- Linux: `BinariGit-0.13.0-x86_64.AppImage` (Ubuntu 22.04 or newer, glibc 2.35) and
+  `BinariGit-0.13.0-x86_64.AppImage.zsync` for the updaters.
+- Windows: `BinariGit-0.13.0-x86_64.msi` and `BinariGit-0.13.0-x86_64-windows.zip` (Windows 10 or
+  newer, OpenGL 2).
+- `SHA256SUMS.txt` to verify the downloads (`packaging/README.md`).
+
+### Known limitations
+
+- The Windows MSI and zip are cross-compiled and have not been tested on a Windows PC yet; they
+  are not signed, so SmartScreen warns on first start.
+- The ssh passphrase and host-key prompts need OpenSSH 8.4 or newer.
+- The credential prompt of a Git LFS server has not been tested against a real server.
+- No macOS build.
+- "Stash and pull" is not offered when a fast-forward pull is refused because it would overwrite
+  local changes or untracked files: stash by hand, then pull.
+- A bisect is best carried on in one place: a `git bisect` typed in the terminal in the second
+  the app takes for a step can interleave with it. A bisect started from a branch whose name is
+  not valid UTF-8 cannot be ended from the app (`git bisect reset` in the terminal).
+- Screen readers are not supported.
 
 ## [0.12.0] - 2026-11-19
 
@@ -658,7 +692,8 @@ system `git`, which must be installed (Git for Windows on Windows).
 - Edits to worktree files appear when the window regains focus (the refs and the index are
   watched).
 
-[Unreleased]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.10.0...v0.10.1

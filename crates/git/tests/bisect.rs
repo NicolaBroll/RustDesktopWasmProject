@@ -131,11 +131,12 @@ fn a_linear_history_is_bisected_to_the_first_bad_commit_and_reset_to_the_branch(
         (state["remaining"].as_u64(), state["steps"].as_u64()),
         (Some(0), Some(0))
     );
-    // Git agrees.
+    // Git agrees (git 2.56 quotes the term: "is the first 'bad' commit").
     let out = repo.git_output(&["bisect", "bad", &ids[4].to_string()]);
+    let said = String::from_utf8_lossy(&out.stdout);
     assert!(
-        String::from_utf8_lossy(&out.stdout)
-            .contains(&format!("{} is the first bad commit", ids[4])),
+        said.contains(&format!("{} is the first bad commit", ids[4]))
+            || said.contains(&format!("{} is the first 'bad' commit", ids[4])),
         "{out:?}"
     );
 
@@ -538,7 +539,8 @@ fn the_start_is_refused_during_another_operation_and_with_wrong_revisions() {
         "bisect.start",
         json!({ "bad": ids[0].to_string(), "good": [ids[2].to_string()] }),
     );
-    assert!(e.to_string().contains("not ancestors of the bad"), "{e}");
+    // Git 2.56 quotes the terms: "Some 'good' revs are not ancestors of the 'bad' rev."
+    assert!(e.to_string().contains("not ancestors of the"), "{e}");
     assert!(!repo.path().join(".git/BISECT_START").exists());
     assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
 }

@@ -1,6 +1,7 @@
 //! Catalog of the built-in commands.
 
 pub(crate) mod backup;
+pub(crate) mod bisect;
 pub(crate) mod branch;
 pub(crate) mod clean;
 pub(crate) mod clone;
@@ -59,6 +60,7 @@ impl Registry {
         r.add_worktrees();
         r.add_merges();
         r.add_rebase();
+        r.add_bisect();
         r.add_edit();
         r
     }
@@ -622,6 +624,38 @@ impl Registry {
     }
 
     /// Interactive rebase and conflict resolution.
+    /// Bisect (S70, `impl-docs/git/bisect.md`): find the commit that introduced a problem.
+    fn add_bisect(&mut self) {
+        self.add(
+            "bisect.status",
+            "Bisect in progress: marks, commit to test, revisions left, first bad commit",
+            r#"{} -> null (no bisect) | {"terms": {"good", "bad"}, "good": [id], "bad": id | null, "skipped": [id], "current": id, "remaining": number, "steps": number, "first_bad": id | null, "first_bad_among": [id] (only skipped left), "start": {"branch": full name} | {"detached": id}, "no_checkout": bool, "first_parent": bool, "paths": [string]}"#,
+            Read,
+            bisect::bisect_status,
+        );
+        self.add(
+            "bisect.start",
+            "Start a bisect between a bad and good commits and check out the first to test",
+            r#"{"bad"?: rev (HEAD), "good": [rev, ...] (at least one)} -> {"bisect": bisect.status, "warnings", "backup"?, "status"}"#,
+            Write,
+            bisect::bisect_start,
+        );
+        self.add(
+            "bisect.mark",
+            "Mark a commit good, bad or skipped in the bisect and check out the next to test",
+            r#"{"mark": "good" | "bad" | "skip", "rev"?: rev (the commit to test now)} -> {"bisect": bisect.status, "marked": id, "warnings", "backup"?, "status"}"#,
+            Write,
+            bisect::bisect_mark,
+        );
+        self.add(
+            "bisect.reset",
+            "End the bisect and go back to the branch or commit it started from",
+            r#"{} -> {"head": {"branch": full name} | {"detached": id}, "first_bad": id | null, "warnings", "backups": [ref], "status"}"#,
+            Write,
+            bisect::bisect_reset,
+        );
+    }
+
     fn add_rebase(&mut self) {
         self.add(
             "rebase.plan",
@@ -1272,6 +1306,10 @@ mod tests {
             [
                 "backup.delete",
                 "backup.list",
+                "bisect.mark",
+                "bisect.reset",
+                "bisect.start",
+                "bisect.status",
                 "branch.checkout",
                 "branch.create",
                 "branch.delete",
@@ -1363,6 +1401,9 @@ mod tests {
             writes,
             [
                 "backup.delete",
+                "bisect.mark",
+                "bisect.reset",
+                "bisect.start",
                 "branch.checkout",
                 "branch.create",
                 "branch.delete",
@@ -1435,6 +1476,7 @@ mod tests {
         let (r, s) = opened();
         let mut reader = s.reader().unwrap();
         let reads = [
+            ("bisect.status", json!({})),
             (
                 "branch.reset_preview",
                 json!({ "target": "HEAD", "mode": "hard" }),

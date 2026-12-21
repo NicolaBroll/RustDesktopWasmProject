@@ -183,6 +183,18 @@ impl CliBackend {
             msg!("engine-busy-checkout"),
             self.operation(),
         )?;
+        self.switch_head(target, &[])
+    }
+
+    /// The checkout of [`Self::switch_to`] without the check on the operation in progress (the
+    /// bisect steps, `backend/bisect.rs`): the same refusals and the same backup of a detached
+    /// HEAD that nothing keeps, where `kept` are more revisions that keep it (given to `rev-list`
+    /// after `--not`: `--glob=refs/bisect/*`, full ids).
+    pub(super) fn switch_head(
+        &mut self,
+        target: &HeadState,
+        kept: &[String],
+    ) -> Result<RestoreOutcome, EngineError> {
         let status = self.status_for_write()?;
         let unmerged: Vec<String> = status
             .entries
@@ -219,7 +231,7 @@ impl CliBackend {
         };
         self.check_assume_unchanged(&status.head.target(), &oid)?;
         // A detached HEAD on commits that no ref keeps: saved before leaving it.
-        let saved = self.save_detached_head(&status.head, target)?;
+        let saved = self.save_detached_head(&status.head, target, kept)?;
 
         let mut args = vec![
             "-c",
@@ -290,6 +302,7 @@ impl CliBackend {
         &self,
         head: &Head,
         target: &HeadState,
+        kept: &[String],
     ) -> Result<Option<SavedHead>, EngineError> {
         let Head::Detached(commit) = head else {
             return Ok(None);
@@ -298,7 +311,7 @@ impl CliBackend {
             return Ok(None);
         }
         let oid = commit.to_string();
-        let args = [
+        let mut args = vec![
             "--no-replace-objects",
             "rev-list",
             "--count",
@@ -306,10 +319,9 @@ impl CliBackend {
             "--branches",
             "--tags",
             "--remotes",
-            "--not",
-            "--end-of-options",
-            &oid,
         ];
+        args.extend(kept.iter().map(String::as_str));
+        args.extend(["--not", "--end-of-options", &oid]);
         let out = self.run(&args)?;
         let text = String::from_utf8_lossy(&out);
         let count: usize = text

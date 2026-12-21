@@ -86,6 +86,7 @@ engine-operation-in-progress = è in corso { $operation ->
    *[am] un `git am`
 }: `{ $command }` { $what } a metà dell'operazione, niente modificato. Concludere o annullare l'operazione e riprovare
 engine-busy-checkout = cambierebbe branch
+engine-busy-bisect = avvierebbe un bisect
 engine-busy-branch-delete = eliminerebbe un branch
 engine-busy-branch-rename = rinominerebbe un branch
 engine-busy-stash-apply = applicherebbe lo stash

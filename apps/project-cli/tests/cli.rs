@@ -590,6 +590,10 @@ fn commands_lists_the_catalog() {
         [
             "backup.delete",
             "backup.list",
+            "bisect.mark",
+            "bisect.reset",
+            "bisect.start",
+            "bisect.status",
             "branch.checkout",
             "branch.create",
             "branch.delete",
@@ -684,6 +688,9 @@ fn commands_lists_the_catalog() {
         marked,
         [
             "backup.delete",
+            "bisect.mark",
+            "bisect.reset",
+            "bisect.start",
             "branch.checkout",
             "branch.create",
             "branch.delete",

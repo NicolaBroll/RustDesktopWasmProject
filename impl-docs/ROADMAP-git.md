@@ -1406,7 +1406,7 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   (setuid/setgid, xattrs, ACLs, hard links) documented in `discard.md`.
 
 ### S70 — Bisect
-- [ ] **Agent:** `git-engine`, then `egui-ui`; `git-scenarios`; `safety-reviewer`
+- [x] **Agent:** `git-engine`, then `egui-ui`; `git-scenarios`; `safety-reviewer`
 - **Goal:** a bisect in progress is only recognised (and everything else refused). Drive it:
   - `bisect.start {"bad"?: rev (HEAD), "good": [rev, ...] (at least one)}`, `bisect.mark
     {"mark": "good" | "bad" | "skip", "rev"?: rev (HEAD)}`, `bisect.reset {}` (back to the branch
@@ -1427,6 +1427,37 @@ one): image preview, patches (`format-patch` / `am`), search in the content of t
   changes that block a step, reset from a detached start, a bisect started from the terminal
   read correctly, git 2.30) and on the `MemoryBackend`; UI tests of the panel; `safety-reviewer`
   review; CI green.
+- **Done:** engine (`c101911`): `bisect.status {}` (`Read`, `null` without a bisect: terms,
+  good, bad, skipped, current, remaining, steps, first_bad, first_bad_among, start, no_checkout,
+  first_parent, paths), `bisect.start {"bad"?, "good": [...]}`, `bisect.mark {"mark", "rev"?}`,
+  `bisect.reset {}` (`Write`, no `confirm`, no journal). Git keeps the bisect (marks through `git
+  bisect`, continuable from the terminal, custom terms included); every step runs in git's
+  no-checkout mode through a temporary `BISECT_HEAD` and the app checks out with the safe
+  checkout of `commit.checkout`: a step that would overwrite local changes is `CheckoutConflict`
+  and the mark is taken back; `stash.push` allowed during a bisect; `reset` saves the bisect's
+  commits nothing else keeps. `MemoryBackend` models it (`bisect_from_terminal`). Docs in
+  `impl-docs/git/bisect.md`, `cli.md`, README; integration tests in `crates/git/tests/bisect.rs`,
+  scenarios (`8124a07`) in `crates/git/tests/bisect_scenarios.rs` (hooks path, submodules,
+  sparse checkout, a deleted start branch, replay, races, 2,000 commits, autocrlf, a non-UTF-8
+  start branch, a `BISECT_HEAD` left by a crash). Fixes from the safety review and the scenarios
+  (engine): `refs/bisect/<bad>` no longer counts as keeping a detached HEAD and a replaced bad
+  commit nothing else keeps is saved before the new bad mark (step result `backups`, additive);
+  a leftover `BISECT_HEAD` is told from `--no-checkout` by `BISECT_LOG`; `BISECT_START` read as
+  bytes (a non-UTF-8 start branch: `reset` refused, nothing changed); the undo of a refused mark
+  is one `update-ref --stdin` transaction; `bisect.reset`'s `head` is HEAD re-read. UI (`crate::bisect`, `view/bisect_view.rs`): commit menu "Bisect: start here
+  as bad…/good…" (dialog with the other end: tags, branches or ids, several good ones; "Refs…"
+  fills it; refusals inline), during a bisect "Bisect: mark as good/bad/skipped" on any commit;
+  the operation panel (in place of the merge banner) reads `bisect.status` once per status:
+  revisions left and steps, the commit to test (a link), "Good", "Bad", "Skip", "End bisect",
+  the terminal's own terms ("“old” (good)") and `--no-checkout`/`--first-parent`/paths; at the
+  end the first bad commit (or the candidates when only skipped ones are left) is selected,
+  "End bisect" alone. The graph marks good, bad, skipped, "to test" and "first bad" as badges
+  before the refs. A step refused for local changes is a failure (`Source::Bisect`) with
+  "Stash…" → "Stash and mark/start/end" (`Route::Bisect`; the retry's check expects the bisect
+  for mark and reset). `merge-terminal-bisect` updated. Unit tests (`bisect_tests.rs`) and view
+  tests (`bisect_view_tests.rs`). Safety re-review fixes: an interrupted step (`interrupted` in
+  `bisect.status`) is checked out by a mark without `rev`, which marks nothing; terms whose refs
+  overlap refused; the UI names every backup of a step. safety-reviewer review: done.
 
 ### S71 — Reflog
 - [x] **Agent:** `git-engine`, then `egui-ui`

@@ -263,6 +263,16 @@ pub(crate) fn change(change: Change) -> Color32 {
     }
 }
 
+/// The badge of a commit marked good in a bisect (S70): the green of an added file.
+pub(crate) fn bisect_good() -> Color32 {
+    change(Change::Added)
+}
+
+/// The badge of a commit marked bad, and of the first bad one: the red of a deleted file.
+pub(crate) fn bisect_bad() -> Color32 {
+    change(Change::Deleted)
+}
+
 /// A lane color used as text or outline on the panel: as is on dark, darker on light, where
 /// the yellow and the orange would not read (4.5:1 for every lane).
 pub(crate) fn as_text(color: Color32, dark_mode: bool) -> Color32 {

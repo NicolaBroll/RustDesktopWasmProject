@@ -13,7 +13,7 @@
 //! the automatic refresh and fetch wait.
 
 use crate::fetch::Failure;
-use crate::{Action, RepoView, branch, fetch, merge, remotes, sync};
+use crate::{Action, RepoView, bisect, branch, fetch, merge, remotes, sync};
 
 /// The area a failure to explain comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub(crate) enum Source {
     Merge,
     /// A checkout refused for local changes.
     Checkout,
+    /// A bisect step (start, mark, end) refused for local changes (S70).
+    Bisect,
     /// A command stopped because git has no name or email, whose own error is not shown in
     /// one of the dialogs above ([`crate::identity::failure`]).
     Identity,
@@ -33,12 +35,13 @@ pub(crate) enum Source {
 
 impl Source {
     /// The order of failures that arrive together.
-    const ALL: [Source; 6] = [
+    const ALL: [Source; 7] = [
         Source::Fetch,
         Source::Remotes,
         Source::Sync,
         Source::Merge,
         Source::Checkout,
+        Source::Bisect,
         Source::Identity,
     ];
 
@@ -50,6 +53,7 @@ impl Source {
             Source::Sync => Action::Sync(sync::Action::Dismiss),
             Source::Merge => Action::Merge(merge::Action::DismissError),
             Source::Checkout => Action::Branch(branch::Action::DismissRefusal),
+            Source::Bisect => Action::Bisect(bisect::Action::DismissRefusal),
             Source::Identity => Action::DismissIdentity,
         }
     }
@@ -72,6 +76,7 @@ impl RepoView {
             },
             Source::Merge => self.merge.failure(),
             Source::Checkout => self.branch.refusal(),
+            Source::Bisect => self.bisect.refusal(),
             Source::Identity => self.identity.as_ref(),
         }
     }

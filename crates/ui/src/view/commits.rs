@@ -1,4 +1,5 @@
 use super::*;
+use crate::graph::BisectBadge;
 use crate::settings::DateFormat;
 use crate::{branch, compare, merge, rebase, search};
 
@@ -281,6 +282,7 @@ impl CommitMenu<'_> {
             actions,
         );
         reset_item(ui, self.repo, commit, &what, self.can_write, actions);
+        bisect_items(ui, self.repo, id, &what, self.can_write, actions);
     }
 }
 
@@ -872,6 +874,30 @@ pub(super) fn ref_labels(
                 egui::Stroke::new(1.0, style.weak),
                 style.weak,
             ),
+            // The bisect's marks: good green, bad red, skipped like a stash, the commit to test
+            // outlined in the warning colour of the operation panel.
+            LabelKind::Bisect(badge) => {
+                let visuals = &painter.ctx().global_style().visuals;
+                match badge {
+                    BisectBadge::Good => (theme::bisect_good(), egui::Stroke::NONE, on_badge),
+                    BisectBadge::Bad => (theme::bisect_bad(), egui::Stroke::NONE, on_badge),
+                    BisectBadge::FirstBad => (
+                        theme::bisect_bad(),
+                        egui::Stroke::new(1.5, style.text),
+                        on_badge,
+                    ),
+                    BisectBadge::Skip => (
+                        Color32::TRANSPARENT,
+                        egui::Stroke::new(1.0, style.weak),
+                        style.weak,
+                    ),
+                    BisectBadge::Current => (
+                        Color32::TRANSPARENT,
+                        egui::Stroke::new(1.5, visuals.warn_fg_color),
+                        visuals.warn_fg_color,
+                    ),
+                }
+            }
         }
     };
     let galleys: Vec<_> = labels

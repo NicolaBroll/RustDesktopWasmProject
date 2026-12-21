@@ -18,6 +18,9 @@ mod session;
 mod test_util;
 
 pub use builtin::backup::{BackupDeleteParams, BackupDeleteResult, BackupListResult};
+pub use builtin::bisect::{
+    BisectMarkParams, BisectNoParams, BisectResetResult, BisectStartParams, BisectStepResult,
+};
 pub use builtin::branch::{
     BranchCheckoutParams, BranchCheckoutResult, BranchCreateParams, BranchCreateResult,
     BranchDeleteParams, BranchDeleteResult, BranchRenameParams, BranchRenameResult,
@@ -90,6 +93,11 @@ pub use git::{
     discard_lines_description, discard_lines_target, discard_plan, file_digest, file_digest_at,
     line_patch, path_matches, reread_discard_line_patch, reread_line_patch, unknown_remote,
     valid_ref_name, versions_at_risk, versions_at_risk_hidden,
+};
+pub use git::{
+    BisectMark, BisectMarkRequest, BisectStart, BisectState, BisectTerms, bisect_hook_warning,
+    bisect_remaining, bisect_unreadable, check_bisect_start, check_bisecting,
+    estimate_bisect_steps,
 };
 pub use git::{
     BlameQuery, FileBlame, FileLogQuery, blame_binary, blame_is_binary, blame_missing_at,

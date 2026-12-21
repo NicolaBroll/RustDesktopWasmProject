@@ -475,6 +475,23 @@ stages it like `index.stage`; refused with `StaleDiff` if the file is no longer 
 `digest` read. It first saves the worktree bytes in `refs/project/backup/conflict-...` (`git show
 <ref>:<path>`). Result: `{"status", "backup", "index_backup"}`. It does not go into the journal.
 
+`bisect.start {"bad"?: rev (HEAD), "good": [rev, ...]}` (S70) starts a bisect and checks out the
+first commit to test (HEAD detached); `bisect.mark {"mark": "good" | "bad" | "skip", "rev"?}` marks
+the commit to test (or `rev`) and checks out the next; `bisect.reset {}` goes back to the branch or
+commit the bisect started from. `bisect.status {}` (read-only) gives `null` or `{"terms", "good",
+"bad", "skipped", "current", "remaining", "steps", "first_bad", "first_bad_among", "start",
+"no_checkout", "first_parent", "paths"}` (`remaining`/`steps` as git prints them, "N revisions
+left (roughly K steps)"); `start` and `mark` return it in `bisect`, with `status`. Git keeps the
+bisect (a bisect started from the terminal, also with its own terms, is read and continued), but
+every checkout is the app's safe one: a step that would overwrite local changes is refused as for
+`commit.checkout` (`CheckoutConflict`) and the mark is taken back; `stash.push` is allowed during a
+bisect, so the step can be retried after it. `start` is refused during any operation in progress;
+`reset` is refused (the bisect goes on) if the start cannot be checked out (also a start branch
+whose name is not UTF-8). Commits made during the bisect are saved in `refs/project/backup/` when
+HEAD leaves them or a new bad mark replaces them (`backups` in the result). No journal entries;
+undo, redo and the other writes stay refused during the bisect. Details in
+[impl-docs/git/bisect.md](impl-docs/git/bisect.md).
+
 `edit.undo {}` undoes the last operation in the journal (currently `commit.create`, also with `amend`,
 `branch.*`, `worktree.discard`, `worktree.discard_lines`, `worktree.ignore`, `worktree.clean`, `remote.pull`, `remote.add`, `remote.remove`, `remote.set_url`, `remote.rename`, `stash.push`,
 `stash.drop` and the concluded merge, `merge.start` and `merge.continue`) and `edit.redo {}` redoes it; `edit.history {}` (read-only) lists the journal. The undo

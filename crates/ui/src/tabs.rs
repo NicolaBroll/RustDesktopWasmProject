@@ -393,6 +393,7 @@ impl App {
                 }
             }
             tab.request_operation();
+            tab.request_bisect();
             // No repository there any more: it leaves the recent list.
             if let Some(path) = tab.not_found.take() {
                 self.recent.retain(|p| *p != path);

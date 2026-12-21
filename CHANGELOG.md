@@ -8,6 +8,14 @@ All notable changes to BinariGit. The format follows
 
 ### Added
 
+- Bisect: find the commit that introduced a problem. In the graph's commit menu, "Bisect: start
+  here as bad…" (or "…as good…") asks for the other end (a tag, branch or commit id); the app
+  then checks out the commits in between one at a time, and the panel under the toolbar says how
+  many revisions are left (about how many steps) with "Good", "Bad", "Skip" and "End bisect".
+  The graph marks the good, bad and skipped commits and the one to test; at the end the first bad
+  commit is selected, and "End bisect" goes back to the branch the bisect started from. A bisect
+  started from the terminal is shown and continued, with its own terms. A step that would
+  overwrite local changes is refused, with "Stash…" to set them aside and go on.
 - Diff options, in the "⋯" menu of the diff bar: "Ignore whitespace changes" and "Ignore all
   whitespace" hide the lines that changed only in their spaces (a re-indented file is readable
   again), and the context around each change can be 3, 10 or 25 lines or the whole file. The

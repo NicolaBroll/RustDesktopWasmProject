@@ -106,6 +106,17 @@ impl MemoryBackend {
             msg!("engine-busy-checkout"),
             self.operation,
         )?;
+        self.move_head(target, &[])
+    }
+
+    /// The checkout of [`Self::checkout_head`] without the check on the operation in progress
+    /// (the bisect steps): the same refusals, the same backup of a detached HEAD that nothing
+    /// keeps; `kept` are more commits that keep it (the bisect refs, the start).
+    pub(super) fn move_head(
+        &mut self,
+        target: &HeadState,
+        kept: &[Oid],
+    ) -> Result<RestoreOutcome, EngineError> {
         let unmerged: Vec<String> = self
             .entries
             .iter()
@@ -157,7 +168,8 @@ impl MemoryBackend {
                 self.refs
                     .iter()
                     .filter(|(name, _)| [HEADS, TAGS, REMOTES].iter().any(|p| name.starts_with(p)))
-                    .map(|(_, entry)| entry.target),
+                    .map(|(_, entry)| entry.target)
+                    .chain(kept.iter().copied()),
             );
             let count = self.reachable(current).difference(&kept).count();
             if count > 0 {

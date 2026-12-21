@@ -2275,6 +2275,9 @@ fn a_failure_for_a_missing_identity_opens_the_settings() {
 #[path = "diff_options_tests.rs"]
 mod diff_options;
 
+#[path = "bisect_view_tests.rs"]
+mod bisect_view;
+
 /// The colour the last frame painted `text` in: the first section of a text shape whose text
 /// is exactly it.
 fn colour_of(screen: &Screen, text: &str) -> Option<egui::Color32> {

@@ -167,6 +167,15 @@ cargo run -p project-cli -- --repo . run --cmd 'repo.reflog={"ref":"origin/main"
 cargo run -p project-cli -- --repo . run --cmd 'branch.create={"name":"recovered","start":"<id from repo.reflog>"}'
 cargo run -p project-cli -- --repo . run --cmd 'commit.checkout={"rev":"<id from repo.reflog>"}'
 cargo run -p project-cli -- --repo . run --cmd 'branch.reset={"target":"<id from repo.reflog>","mode":"hard","confirm":true}'
+# bisect (S70): start between HEAD (bad) and a good commit, mark the commit checked out, see what is left, end
+cargo run -p project-cli -- --repo . run --cmd 'bisect.start={"good":["v1.0"]}' --cmd bisect.status
+cargo run -p project-cli -- --repo . run --cmd 'bisect.start={"bad":"main","good":["<id>","v0.9"]}'
+cargo run -p project-cli -- --repo . run --cmd 'bisect.mark={"mark":"good"}' --cmd 'bisect.mark={"mark":"skip"}'
+cargo run -p project-cli -- --repo . run --cmd 'bisect.mark={"mark":"bad","rev":"<id>"}'
+# a step refused for local changes (CheckoutConflict, the mark taken back): stash, then the same mark again
+cargo run -p project-cli -- --repo . run --cmd stash.push --cmd 'bisect.mark={"mark":"good"}'
+# "first_bad" in bisect.status once found; back to the starting branch (or detached commit)
+cargo run -p project-cli -- --repo . run --cmd bisect.reset
 # graph that also includes the commits the stashes were created on
 cargo run -p project-cli -- --repo . run --cmd 'repo.log={"all":true,"stashes":true,"limit":20}'
 # merge of a branch into the active branch (fast-forward or merge commit; undoable with edit.undo)

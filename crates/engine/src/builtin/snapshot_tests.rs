@@ -81,7 +81,7 @@ fn blob(repo: &mut MemoryBackend, content: &str) -> Oid {
 }
 
 /// Commit `n` with parent `parent` and the files (path, content before if any, content after).
-fn commit(
+pub(super) fn commit(
     repo: &mut MemoryBackend,
     n: u64,
     parent: Option<u64>,
@@ -856,6 +856,22 @@ fn merges() {
     let (r, mut s) = opened_with(conflict_repo());
     run(&r, &mut s, "merge.start", json!({ "rev": "other" }));
     snap(&r, &mut s, "merge.abort", "", json!({ "confirm": true }));
+}
+
+#[test]
+fn bisects() {
+    let (r, mut s) = opened_with(conflict_repo());
+    snap(&r, &mut s, "bisect.status", "none", json!({}));
+    snap(
+        &r,
+        &mut s,
+        "bisect.start",
+        "",
+        json!({ "bad": "ahead", "good": [id(1)] }),
+    );
+    snap(&r, &mut s, "bisect.status", "", json!({}));
+    snap(&r, &mut s, "bisect.mark", "", json!({ "mark": "bad" }));
+    snap(&r, &mut s, "bisect.reset", "", json!({}));
 }
 
 #[test]

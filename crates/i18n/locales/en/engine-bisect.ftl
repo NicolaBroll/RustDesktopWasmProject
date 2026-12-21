@@ -1,0 +1,15 @@
+engine-bisect-no-good = `good` needs at least one commit without the problem
+engine-bisect-empty-rev = `{ $field }` is empty
+engine-bisect-both = the commit { $id } is both the bad one and among the good ones
+engine-bisect-unborn = the branch has no commits yet: there is nothing to bisect
+engine-bisect-terms = the bisect uses the terms “{ $good }” and “{ $bad }”, which cannot be passed to git safely: continue it from the terminal (`git bisect …`)
+engine-bisect-unreadable = the bisect in progress cannot be read ({ $reason }): continue or end it from the terminal (`git bisect log`, `git bisect reset`)
+engine-bisect-start-gone = the branch `{ $name }` the bisect started from no longer exists: nothing changed, the bisect goes on. End it from the terminal with `git bisect reset <commit>`
+engine-bisect-hook = git reported an error after the checkout, but HEAD is on the commit to test (a `post-checkout` hook?): { $error }
+engine-bisect-log = the bisect log could not be put back ({ $error })
+engine-bisect-undo-failed = { $error }. Taking the step back failed too ({ $undo }): check the bisect with `git bisect log` from the terminal
+engine-bisect-saved = the commit { $commit } of the bisect is on no branch, tag or remote branch: saved in `{ $backup }` before the bisect ended. Create a branch there (`branch.create` with `start`) to keep it
+engine-bisect-bad-saved = the commit { $commit }, marked bad before, is on no branch, tag or remote branch: saved in `{ $backup }` before the new bad mark replaces it. Create a branch there (`branch.create` with `start`) to keep it
+engine-bisect-start-not-utf8 = the branch `{ $name }` the bisect started from has a name that is not valid UTF-8 and cannot be checked out exactly: nothing changed, the bisect goes on. End it from the terminal with `git bisect reset`
+engine-bisect-terms-prefix = the bisect uses the terms “{ $good }” and “{ $bad }”: one starts with the other (or with “skip”) followed by “-”, so their refs cannot be told apart: continue it from the terminal (`git bisect …`)
+engine-bisect-resumed = a bisect step had been interrupted: { $commit }, the commit git chose to test, is now checked out and nothing was marked. Test it, then mark it

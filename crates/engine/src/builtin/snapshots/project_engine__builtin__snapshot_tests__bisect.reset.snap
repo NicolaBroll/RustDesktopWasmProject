@@ -1,0 +1,23 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "backups": [],
+  "first_bad": "975835de1c9756cebfc846100bfc1e42987bbcbf",
+  "head": {
+    "branch": "refs/heads/main"
+  },
+  "status": {
+    "entries": [],
+    "head": {
+      "Branch": {
+        "name": "main",
+        "target": "975835de1c9756cebfc846100bfc1e42987bbcbf"
+      }
+    },
+    "operation": null,
+    "upstream": null
+  },
+  "warnings": []
+}

@@ -25,6 +25,7 @@ fn opened(repo: &Repo) -> (Registry, Session) {
 /// boolean says whether it answers there (`conflict.show`: no file is in conflict).
 fn reads() -> Vec<(&'static str, Value, bool)> {
     vec![
+        ("bisect.status", json!({}), true),
         (
             "branch.reset_preview",
             json!({ "target": "HEAD", "mode": "hard" }),

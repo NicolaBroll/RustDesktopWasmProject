@@ -81,7 +81,7 @@ fn blob(repo: &mut MemoryBackend, content: &str) -> Oid {
 }
 
 /// Commit `n` with parent `parent` and the files (path, content before if any, content after).
-fn commit(
+pub(super) fn commit(
     repo: &mut MemoryBackend,
     n: u64,
     parent: Option<u64>,
@@ -286,6 +286,35 @@ fn repo_reads() {
 }
 
 #[test]
+fn reflog_reads() {
+    let mut repo = MemoryBackend::sample();
+    repo.move_branch_outside("main", oid(11), "reset: moving to HEAD~1");
+    let (r, mut s) = opened_with(repo);
+    snap(
+        &r,
+        &mut s,
+        "repo.reflog",
+        "empty",
+        json!({ "ref": "v0.1.0" }),
+    );
+    run(
+        &r,
+        &mut s,
+        "commit.create",
+        json!({ "message": "Add docs" }),
+    );
+    run(&r, &mut s, "branch.create", json!({ "name": "topic" }));
+    snap(&r, &mut s, "repo.reflog", "", json!({}));
+    snap(
+        &r,
+        &mut s,
+        "repo.reflog",
+        "has_more",
+        json!({ "ref": "main", "limit": 1 }),
+    );
+}
+
+#[test]
 fn lfs_reads() {
     let mut repo = MemoryBackend::new();
     repo.set_lfs([RepoPath::from("big.bin")], false);
@@ -333,6 +362,32 @@ fn commit_and_file_reads() {
         "file.log",
         "has_more",
         json!({ "path": "src/lib.rs", "limit": 2 }),
+    );
+}
+
+#[test]
+fn files_at_a_revision() {
+    let (r, mut s) = sample();
+    snap(
+        &r,
+        &mut s,
+        "repo.tree",
+        "",
+        json!({ "rev": "HEAD", "path": "src" }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "file.show",
+        "",
+        json!({ "rev": "HEAD", "path": "Cargo.toml" }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "file.restore",
+        "",
+        json!({ "path": "src/lib.rs", "rev": "HEAD", "confirm": true }),
     );
 }
 
@@ -690,6 +745,48 @@ fn pull_rebase_abort() {
 }
 
 #[test]
+fn backups() {
+    let (r, mut s) = sample();
+    snap(&r, &mut s, "backup.list", "empty", json!({}));
+    run(&r, &mut s, "index.stage", json!({ "paths": ["README.md"] }));
+    run(
+        &r,
+        &mut s,
+        "worktree.discard",
+        json!({ "paths": ["src/lib.rs"], "confirm": true }),
+    );
+    let list = snap(&r, &mut s, "backup.list", "", json!({}));
+    let index = list["backups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["kind"] == "index")
+        .unwrap()
+        .clone();
+    snap(
+        &r,
+        &mut s,
+        "backup.delete",
+        "",
+        json!({ "refs": [{ "ref": index["ref"], "id": index["id"] }], "confirm": true }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "backup.delete",
+        "older",
+        json!({ "older_than_days": 1, "confirm": true }),
+    );
+    snap(
+        &r,
+        &mut s,
+        "stash.apply",
+        "rev",
+        json!({ "rev": list["backups"][0]["id"] }),
+    );
+}
+
+#[test]
 fn stashes() {
     let (r, mut s) = sample();
     snap(&r, &mut s, "stash.list", "empty", json!({}));
@@ -759,6 +856,22 @@ fn merges() {
     let (r, mut s) = opened_with(conflict_repo());
     run(&r, &mut s, "merge.start", json!({ "rev": "other" }));
     snap(&r, &mut s, "merge.abort", "", json!({ "confirm": true }));
+}
+
+#[test]
+fn bisects() {
+    let (r, mut s) = opened_with(conflict_repo());
+    snap(&r, &mut s, "bisect.status", "none", json!({}));
+    snap(
+        &r,
+        &mut s,
+        "bisect.start",
+        "",
+        json!({ "bad": "ahead", "good": [id(1)] }),
+    );
+    snap(&r, &mut s, "bisect.status", "", json!({}));
+    snap(&r, &mut s, "bisect.mark", "", json!({ "mark": "bad" }));
+    snap(&r, &mut s, "bisect.reset", "", json!({}));
 }
 
 #[test]
@@ -865,6 +978,35 @@ fn clone_and_init() {
         "repo.init",
         "branch",
         json!({ "path": "new2", "branch": "trunk" }),
+    );
+}
+
+#[test]
+fn identity() {
+    // Without an open repo: the global configuration only.
+    let mut opener = MemoryOpener::default();
+    opener.insert("r", MemoryBackend::sample());
+    let opener = Arc::new(opener);
+    opener.set_identity_env("GIT_AUTHOR_NAME", "Env");
+    let mut s = Session::new(opener);
+    let r = Registry::builtin();
+    snap(&r, &mut s, "config.identity", "no-repo", json!({}));
+    snap(
+        &r,
+        &mut s,
+        "config.set_identity",
+        "global",
+        json!({ "scope": "global", "name": "Glob", "email": "glob@example.com" }),
+    );
+    // The sample has a local identity, which wins.
+    r.run("repo.open", &mut s, json!({ "path": "r" })).unwrap();
+    snap(&r, &mut s, "config.identity", "", json!({}));
+    snap(
+        &r,
+        &mut s,
+        "config.set_identity",
+        "local-unset",
+        json!({ "scope": "local", "name": "", "email": "ada@example.com" }),
     );
 }
 

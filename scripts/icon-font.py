@@ -31,9 +31,13 @@ ICONS = [
     0xE1AC,  # cloud-arrow-down: fetch
     0xE1CA,  # copy
     0xE1FE,  # dots-three: more
+    0xE230,  # file: a file in the tree of a commit
     0xE24A,  # folder
+    0xE256,  # folder-open: an open folder in the tree of a commit
     0xE278,  # git-branch
+    0xE2E6,  # link-simple: a symbolic link in the tree of a commit
     0xE30C,  # magnifying-glass: filter
+    0xE390,  # package: a submodule in the tree of a commit
     0xE3D4,  # plus
     0xE46E,  # stop-circle
     0xE478,  # tag

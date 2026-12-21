@@ -99,7 +99,7 @@ Every git command has a format chosen on purpose to be read without ambiguity:
 | Refs | `git for-each-ref --format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream)%00%(upstream:track,nobracket)%00%(symref)%00 refs/heads/ refs/remotes/ refs/tags/ refs/stash` (constant `REFS_ARGS`) | 6 fields per ref, **each terminated by NUL**; git adds a newline after every record (there is no `-z`), so the parser splits only on NULs and strips the newline at the start of the following record: ref names cannot contain NUL or newline, but `%(upstream)` comes from the config and may contain a newline. Symbolic refs (`origin/HEAD`), with a non-UTF-8 name or outside the four kinds: ignored. Annotated tags: `target` from `%(*objectname)` (climbing tags of tags present in the list), `tag_object` from `%(objectname)`. Ahead/behind: empty ⇒ 0/0, `gone` ⇒ `None` |
 | Status | `git status --porcelain=v2 -z --branch --untracked-files=all` | stable format by definition |
 | Files of a commit | `git diff-tree -z -r --raw --no-abbrev -M --no-commit-id <first parent> <commit>` (constant `DIFF_TREE_ARGS`; `--root <commit>` for a root commit) | one record per file: `:<modes> <id> <status>` and one or two paths (source and destination for `R`/`C`), **each terminated by NUL**. Merges are compared with the first parent (the files brought into the branch), as `commit.show` does |
-| Diff | `git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv --find-renames --full-index --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-relative --unified=3` (constant `DIFF_ARGS`, plus `--cached` or the revisions) | unified diff format, read by `parse_diff` into `Diff` → `FileDiff` → `Hunk` → `Line` (lines as bytes, with old/new line numbers and the "no newline" marker per line). The arguments neutralize configuration that would change the format: colors, external programs and `textconv`, `diff.noprefix`/`diff.mnemonicPrefix` (fixed prefixes `a/` `b/`), `diff.renames=false`, `diff.submodule=log` (a submodule stays a `Subproject commit <id>` line), `diff.relative`, `diff.context` (always three lines of context: the diff shown, its digest and the per-line patches have the same context, and a hunk without leading or trailing context necessarily touches the start or end of the file); `--full-index` gives full ids. Names in quotes with C escapes (git quotes them for `"`, `\`, newline, tab... even with `core.quotePath=false`) decoded into bytes; the number of lines of each hunk comes from the header, so lines like `--- x` inside a hunk are not mistaken for headers. Conflicted files (`diff --cc`, `* Unmerged path`) are reported without hunks. `Diff::to_patch` rewrites the output identically, basis of the patch builder |
+| Diff | `git -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv --find-renames --full-index --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-relative --unified=3` (constant `DIFF_ARGS`, plus `--cached` or the revisions) | unified diff format, read by `parse_diff` into `Diff` → `FileDiff` → `Hunk` → `Line` (lines as bytes, with old/new line numbers and the "no newline" marker per line). The arguments neutralize configuration that would change the format: colors, external programs and `textconv`, `diff.noprefix`/`diff.mnemonicPrefix` (fixed prefixes `a/` `b/`), `diff.renames=false`, `diff.submodule=log` (a submodule stays a `Subproject commit <id>` line), `diff.relative`, `diff.context` (three lines of context unless the caller asks for another number: `diff.*` with `"context"` adds a later `--unified=<n>`, and `"whitespace"` adds `--ignore-space-change` / `--ignore-all-space`, see [git/reading.md](git/reading.md) "Diff options"; the per-line patches are always built from the three-line diff, where a hunk without leading or trailing context necessarily touches the start or end of the file); `--full-index` gives full ids. Names in quotes with C escapes (git quotes them for `"`, `\`, newline, tab... even with `core.quotePath=false`) decoded into bytes; the number of lines of each hunk comes from the header, so lines like `--- x` inside a hunk are not mistaken for headers. Conflicted files (`diff --cc`, `* Unmerged path`) are reported without hunks. `Diff::to_patch` rewrites the output identically, basis of the patch builder |
 
 Parsers receive `&[u8]`, not `&str`: file names and messages may not be UTF-8.
 They are converted with `String::from_utf8_lossy` only for display, never for paths
@@ -295,7 +295,7 @@ its function (or to a new file in `impl-docs/git/`, listed here).
 
 | Commands | Where |
 | --- | --- |
-| `repo.open`, `repo.status`, `repo.refs`, `repo.log`, `commit.show`, `diff.worktree` / `diff.index` / `diff.commit` | [git/reading.md](git/reading.md) |
+| `repo.open`, `repo.status`, `repo.refs`, `repo.log`, `repo.reflog`, `commit.show`, `diff.worktree` / `diff.index` / `diff.commit` | [git/reading.md](git/reading.md) |
 | `index.stage` / `index.unstage`, `index.stage_lines` / `index.unstage_lines` | [git/stage.md](git/stage.md) |
 | `worktree.discard`, `worktree.discard_lines` | [git/discard.md](git/discard.md) |
 | `worktree.ignore` | [git/ignore.md](git/ignore.md) |
@@ -303,15 +303,18 @@ its function (or to a new file in `impl-docs/git/`, listed here).
 | `branch.create`, `branch.checkout`, `commit.checkout`, `branch.delete`, `branch.rename` | [git/branch.md](git/branch.md) |
 | `branch.reset`, `branch.reset_preview` | [git/reset.md](git/reset.md) |
 | `repo.clone`, `repo.init` | [git/clone.md](git/clone.md) |
+| `config.identity`, `config.set_identity` (`user.name` / `user.email`, local or global; no open repo needed) | [git/config.md](git/config.md) |
 | `submodule.list`, `submodule.update` | [git/submodules.md](git/submodules.md) |
 | `worktree.list`, `worktree.add`, `worktree.remove` (linked worktrees; not the `worktree.discard` / `clean` / `ignore` of the working tree files) | [git/worktrees.md](git/worktrees.md) |
 | `remote.fetch`, `remote.pull`, `remote.push` | [git/sync.md](git/sync.md) |
 | `remote.list`, `remote.add`, `remote.remove` | [git/remotes.md](git/remotes.md) |
 | `stash.list`, `stash.push`, `stash.apply` / `stash.pop`, `stash.drop` | [git/stash.md](git/stash.md) |
+| `backup.list`, `backup.delete` (and recovering a backup: `stash.apply {"rev"}`) | [git/backup.md](git/backup.md) |
 | `merge.start`, `merge.continue`, `merge.abort`, `repo.operation` | [git/merge.md](git/merge.md) |
 | `commit.cherry_pick`, `commit.revert`, `cherry_pick.continue` / `abort`, `revert.continue` / `abort` | [git/cherry-pick.md](git/cherry-pick.md) |
 | `rebase.plan`, `rebase.start`, `rebase.continue`, `rebase.abort` | [git/rebase.md](git/rebase.md) |
 | `conflict.show`, `conflict.resolve` | [git/conflicts.md](git/conflicts.md) |
+| `bisect.start`, `bisect.mark`, `bisect.reset`, `bisect.status` | [git/bisect.md](git/bisect.md) |
 | `edit.undo` / `edit.redo`, `edit.history` | below and §7 |
 
 | Id | Parameters | Notes |
@@ -561,9 +564,11 @@ Choices:
   gc sees. The protections given by `refs/stash`, remote branches and index backups
   (`refs/project/backup/index-*`, which have HEAD as parent) are **volatile**: a stash
   is dropped, a remote updates with a fetch, an index backup can be deleted. Today no extra backup is
-  created for them; a future cleanup of `refs/project/backup/*` must not
-  treat these refs as independent (before removing a backup it must be checked that the commit
-  is not held only by volatile refs or by other backups being removed).
+  created for them. The cleanup of `refs/project/backup/*` (`backup.delete`, S68,
+  [git/backup.md](git/backup.md)) therefore does not treat these refs as independent: its
+  `held_elsewhere` counts only branches, tags and remote-tracking branches (never a stash,
+  HEAD or another backup), and the confirmation says how many of the backups being removed hold
+  commits that nothing else keeps; backups named by the journal are never removed.
   The `MemoryBackend` makes the same checks, records backups in `commit_backups`
   (`refs/project/backup/undo-<n>`) and recomputes the status entries relative to the new HEAD with the
   same index and worktree (staged renames become deletion and addition again).
@@ -573,7 +578,8 @@ Undo and backup of individual commands are in the function's file: discarding ch
 ([git/discard.md](git/discard.md)), index backup of stage and unstage ([git/stage.md](git/stage.md)),
 `amend` backup ([git/commit.md](git/commit.md)), branches ([git/branch.md](git/branch.md)), stash
 ([git/stash.md](git/stash.md)), pull and fetch ([git/sync.md](git/sync.md)), remotes ([git/remotes.md](git/remotes.md)), merge
-and the `merge.abort` backup ([git/merge.md](git/merge.md)).
+and the `merge.abort` backup ([git/merge.md](git/merge.md)); listing, recovering and deleting the
+backups ([git/backup.md](git/backup.md)).
 
 Undo does not cover remote operations: a push cannot be undone from here (the pull can, for its local part: see [git/sync.md](git/sync.md); `remote.add` and `remote.remove` change only the configuration and local remote branches: see [git/remotes.md](git/remotes.md)).
 
@@ -614,7 +620,10 @@ GitKraken-like layout:
 - **Diff**: in place of the graph, unified (with hunk and line selection) or side by side (hunks
   only; the choice is kept). The removed and added lines that replace each other are compared
   word by word (`word_diff.rs`) and the changed words are highlighted, unless the lines have
-  little in common.
+  little in common. The "⋯" menu of its bar has the diff options (S66: ignore whitespace
+  changes, ignore all whitespace, 3 / 10 / 25 context lines or the whole file), settings of the
+  app that every diff is asked with; with whitespace ignored the bar says so and the hunk and
+  line buttons are disabled ([git/reading.md](git/reading.md) "Diff options", "In the UI").
 - **Status bar**: the job in progress, the last error or notice; on the right the changed files
   and the repo path.
 

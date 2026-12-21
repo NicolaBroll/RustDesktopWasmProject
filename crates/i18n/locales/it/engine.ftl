@@ -15,6 +15,7 @@ engine-not-allowed = operazione rifiutata: { $reason }
 engine-stale-diff = il diff di `{ $path }` non è più quello letto ({ $reason }): niente modificato, rileggere il diff e rifare la selezione
 engine-nothing-to-commit = niente da committare: l'indice è uguale a HEAD. Mettere in stage le modifiche (`index.stage`), oppure usare `amend` per cambiare solo il messaggio dell'ultimo commit
 engine-confirm-required = `{ $command }` chiede una conferma: { $reason }. Niente modificato; per procedere ripetere il comando con `"confirm": true`
+engine-confirm-required-expected = `{ $command }` chiede una conferma: { $reason }. Niente modificato; per procedere ripetere il comando con `"confirm": true` e `"expected": { $expected }`
 engine-post-commit-id-backup = il commit { $id } è stato creato, ma { $reason }; il commit riscritto da `amend` è salvato in `{ $backup }`: non ripetere il commit, rileggere stato e log
 engine-post-commit-id = il commit { $id } è stato creato, ma { $reason }: non ripetere il commit, rileggere stato e log
 engine-post-commit-backup = il commit è stato creato, ma { $reason }; il commit riscritto da `amend` è salvato in `{ $backup }`: non ripetere il commit, rileggere stato e log
@@ -85,6 +86,7 @@ engine-operation-in-progress = è in corso { $operation ->
    *[am] un `git am`
 }: `{ $command }` { $what } a metà dell'operazione, niente modificato. Concludere o annullare l'operazione e riprovare
 engine-busy-checkout = cambierebbe branch
+engine-busy-bisect = avvierebbe un bisect
 engine-busy-branch-delete = eliminerebbe un branch
 engine-busy-branch-rename = rinominerebbe un branch
 engine-busy-stash-apply = applicherebbe lo stash
@@ -131,6 +133,7 @@ engine-git-unexpected-output = output inatteso: `{ $output }`
 engine-git-no-commit = nessun commit letto per `{ $hex }`
 engine-range-not-commit = `{ $rev }` non è un commit
 engine-range-no-base = `{ $from }` e `{ $to }` non hanno storia in comune: non c'è una base di merge con cui confrontare
+engine-diff-context-range = `context` è { $context }: indicare un numero di righe di contesto da 0 a { $max }
 engine-command-quoted = `{ $id }`
 # An error with a note at the end (what was left changed, where the backup is).
 engine-note-newline =
@@ -156,3 +159,4 @@ engine-commit-graph-disabled = `core.commitGraph` è `false`: git non leggerebbe
 engine-commit-graph-shallow = Repository shallow: qui git non scrive né legge il commit-graph, niente scritto
 engine-commit-graph-replaced = Replace ref (refs/replace) o graft: qui git non scrive né legge il commit-graph, niente scritto
 engine-busy-upstream = cambierebbe l'upstream di un branch
+engine-io-error = errore di lettura o scrittura: { $error }

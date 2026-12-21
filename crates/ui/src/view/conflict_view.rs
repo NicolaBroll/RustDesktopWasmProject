@@ -5,6 +5,8 @@
 use super::stage_view::conflict_name;
 use crate::Action;
 use crate::conflict::{self, BlockInfo, Column, Editor, Load, Loaded, Pending, Pick};
+use crate::diff_view::{CodeColours, line_job};
+use crate::syntax::Colours;
 use egui::{RichText, Ui};
 use project_domain::Choice;
 use project_engine::IncomingCommit;
@@ -23,6 +25,7 @@ pub(crate) fn conflict_editor(
     editor: &Editor,
     incoming: &[IncomingCommit],
     can_write: bool,
+    colour: bool,
     actions: &mut Vec<Action>,
 ) {
     ui.horizontal(|ui| {
@@ -82,7 +85,9 @@ pub(crate) fn conflict_editor(
                 actions.push(Action::Conflict(conflict::Action::Restart));
             }
         }
-        Load::Ready(loaded) => loaded_editor(ui, editor, loaded, incoming, can_write, actions),
+        Load::Ready(loaded) => {
+            loaded_editor(ui, editor, loaded, incoming, can_write, colour, actions);
+        }
     }
 }
 
@@ -92,9 +97,12 @@ fn loaded_editor(
     loaded: &Loaded,
     incoming: &[IncomingCommit],
     can_write: bool,
+    colour: bool,
     actions: &mut Vec<Action>,
 ) {
     let footer = 64.0;
+    // The colours of each pane, with colouring on (S67).
+    let code = |i: usize| loaded.colours.get(i).filter(|_| colour);
     let top = ((ui.available_height() - footer) * 0.38).max(80.0);
     let ours = match loaded.ours_label.as_deref() {
         Some(label) => conflict::side_name(label, incoming),
@@ -111,6 +119,7 @@ fn loaded_editor(
             "base",
             &tr!("conflict-column-base"),
             &loaded.base,
+            code(0),
             top,
         );
         column(
@@ -118,6 +127,7 @@ fn loaded_editor(
             "ours",
             &tr!("conflict-column-ours", label = &ours),
             &loaded.ours,
+            code(1),
             top,
         );
         column(
@@ -125,6 +135,7 @@ fn loaded_editor(
             "theirs",
             &tr!("conflict-column-theirs", label = &theirs),
             &loaded.theirs,
+            code(2),
             top,
         );
     });
@@ -209,8 +220,16 @@ fn whole_or_nothing(ui: &mut Ui, text: RichText, hint: &str) {
     }
 }
 
-/// One of the three versions, read-only, virtualized rows.
-fn column(ui: &mut Ui, id: &str, title: &str, column: &Column, height: f32) {
+/// One of the three versions, read-only, virtualized rows; `code`: its colours (S67), as the
+/// diff draws its lines.
+fn column(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    column: &Column,
+    code: Option<&Colours>,
+    height: f32,
+) {
     // One line, cut with "…": a wrapped heading pushes its pane below the other two.
     ui.add(egui::Label::new(RichText::new(title).strong()).truncate())
         .on_hover_text(title);
@@ -234,8 +253,16 @@ fn column(ui: &mut Ui, id: &str, title: &str, column: &Column, height: f32) {
                         .max_height(height)
                         .auto_shrink([false, false])
                         .show_rows(ui, row, lines.len(), |ui, range| {
-                            for line in &lines[range] {
-                                ui.add(egui::Label::new(RichText::new(line).monospace()).extend());
+                            let colours = CodeColours {
+                                text: ui.visuals().text_color(),
+                                weak: ui.visuals().weak_text_color(),
+                                dark: ui.visuals().dark_mode,
+                            };
+                            let font = crate::theme::mono();
+                            for (index, line) in range.clone().zip(&lines[range]) {
+                                let spans = code.and_then(|c| c.line(0, index));
+                                let job = line_job(line, spans.unwrap_or_default(), &font, colours);
+                                ui.add(egui::Label::new(job).extend());
                             }
                         });
                 });

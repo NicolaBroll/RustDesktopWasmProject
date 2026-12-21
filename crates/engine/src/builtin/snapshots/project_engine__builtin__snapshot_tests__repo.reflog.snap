@@ -1,0 +1,32 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "entries": [
+    {
+      "action": "commit",
+      "date": 1700039660,
+      "id": "f7024926ebc98bc5cc7d4231131d7b5b56aa0979",
+      "index": 0,
+      "message": "commit: Add docs",
+      "on_a_ref": true,
+      "previous": "50f5647d2380309d432a5cd27a6b13a1a356be30",
+      "selector": "HEAD@{0}",
+      "subject": "Add docs"
+    },
+    {
+      "action": "reset",
+      "date": 1700039600,
+      "id": "50f5647d2380309d432a5cd27a6b13a1a356be30",
+      "index": 1,
+      "message": "reset: moving to HEAD~1",
+      "on_a_ref": true,
+      "previous": null,
+      "selector": "HEAD@{1}",
+      "subject": "Ref parser"
+    }
+  ],
+  "has_more": false,
+  "ref": "HEAD"
+}

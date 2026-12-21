@@ -68,6 +68,8 @@ const ASKPASS_VARS: &[&str] = &[ASKPASS_ENV];
 pub(crate) struct Git {
     program: OsString,
     env: Vec<(OsString, OsString)>,
+    /// Inherited variables git must not see ([`Git::unset_env`]).
+    removed: Vec<OsString>,
     askpass: Option<Askpass>,
 }
 
@@ -76,12 +78,30 @@ impl Git {
         Self {
             program: program.into(),
             env: Vec::new(),
+            removed: Vec::new(),
             askpass: None,
         }
     }
 
     pub(crate) fn set_env(&mut self, key: OsString, value: OsString) {
         self.env.push((key, value));
+    }
+
+    /// git does not inherit `key` from the process environment (a value given with
+    /// [`Git::set_env`] still applies).
+    pub(crate) fn unset_env(&mut self, key: OsString) {
+        self.removed.push(key);
+    }
+
+    /// The value of `key` as git will see it: added with [`Git::set_env`], or inherited unless
+    /// removed with [`Git::unset_env`]; `None` if not set. For the variables [`Git::command`]
+    /// leaves alone (not the ones it always removes or sets).
+    pub(crate) fn env_var(&self, key: &str) -> Option<OsString> {
+        match self.env.iter().rev().find(|(k, _)| k == key) {
+            Some((_, value)) => Some(value.clone()),
+            None if self.removed.iter().any(|k| k == key) => None,
+            None => std::env::var_os(key),
+        }
     }
 
     /// The network commands ([`Git::run_network`]) ask `prompter` for credentials, with
@@ -132,6 +152,9 @@ impl Git {
             cmd.env_remove(key);
         }
         for key in inherited_config_vars(std::env::vars_os().map(|(k, _)| k)) {
+            cmd.env_remove(key);
+        }
+        for key in &self.removed {
             cmd.env_remove(key);
         }
         for (key, value) in &self.env {
@@ -259,6 +282,117 @@ impl Git {
             });
             child.wait_with_output().map_err(not_found)
         })
+    }
+
+    /// Runs git and returns at most the first `limit` bytes of stdout (`git cat-file blob` of a
+    /// large file: the rest is never read nor held in memory). If stdout reaches `limit` git is
+    /// stopped and its exit code does not count; otherwise a non-zero exit code gives
+    /// [`EngineError::Git`] with the stderr text.
+    pub(crate) fn run_head(
+        &self,
+        dir: Option<&Path>,
+        args: &[&str],
+        limit: u64,
+    ) -> Result<Vec<u8>, EngineError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let mut head = Vec::new();
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        self.stream_stdout(dir, &args, |chunk| {
+            let room = limit - head.len();
+            head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            Ok(head.len() < limit)
+        })?;
+        Ok(head)
+    }
+
+    /// Runs git (arguments may be non-UTF-8) and hands its stdout to `on_chunk` piece by piece,
+    /// never holding all of it (a `cat-file --filters` of a large file compared with, or copied
+    /// into, a file). `on_chunk` returns `Ok(false)` to stop: git is killed and its exit code does
+    /// not count, the result is `Ok(false)`. An error of `on_chunk` stops git too and is
+    /// returned (as [`EngineError::NotAllowed`] with the I/O text). Otherwise `Ok(true)`, or
+    /// [`EngineError::Git`] with the stderr text if git failed.
+    pub(crate) fn stream_stdout(
+        &self,
+        dir: Option<&Path>,
+        args: &[&OsStr],
+        mut on_chunk: impl FnMut(&[u8]) -> std::io::Result<bool>,
+    ) -> Result<bool, EngineError> {
+        let not_found = |e: std::io::Error| {
+            EngineError::GitNotFound(msg!(
+                "engine-git-spawn",
+                program = self.program.to_string_lossy(),
+                error = e
+            ))
+        };
+        let mut child = self.command(dir, &[], args).spawn().map_err(not_found)?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .expect("stdout was requested with `Stdio::piped`");
+        let mut stderr = child
+            .stderr
+            .take()
+            .expect("stderr was requested with `Stdio::piped`");
+        // stderr on its own thread, so a git that writes a lot there never blocks.
+        let errors = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        });
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut stopped: Option<std::io::Result<()>> = None;
+        let mut read_error = None;
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => match on_chunk(&buf[..n]) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        stopped = Some(Ok(()));
+                        break;
+                    }
+                    Err(e) => {
+                        stopped = Some(Err(e));
+                        break;
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    read_error = Some(e);
+                    break;
+                }
+            }
+        }
+        drop(stdout);
+        if stopped.is_some() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(not_found)?;
+        let stderr = errors.join().unwrap_or_default();
+        match stopped {
+            Some(Ok(())) => return Ok(false),
+            Some(Err(e)) => {
+                return Err(EngineError::NotAllowed(msg!("engine-io-error", error = e)));
+            }
+            None => {}
+        }
+        if let Some(e) = read_error {
+            return Err(not_found(e));
+        }
+        if !status.success() {
+            let output = Output {
+                status,
+                stdout: Vec::new(),
+                stderr,
+            };
+            let text: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let text: Vec<&str> = text.iter().map(String::as_str).collect();
+            return Err(failure(&text, &output));
+        }
+        Ok(true)
     }
 
     /// Runs git and returns stdout; a non-zero exit code gives
@@ -450,10 +584,7 @@ impl Git {
 
     /// Whether `key` is set, not empty, for git: added with [`Git::set_env`] or inherited.
     fn env_set(&self, key: &str) -> bool {
-        match self.env.iter().rev().find(|(k, _)| k == key) {
-            Some((_, value)) => !value.is_empty(),
-            None => std::env::var_os(key).is_some_and(|v| !v.is_empty()),
-        }
+        self.env_var(key).is_some_and(|v| !v.is_empty())
     }
 
     /// Whether `core.askPass` is configured, not empty, in any scope for the repo in `dir`.
@@ -810,6 +941,26 @@ mod tests {
         {
             assert_eq!(value(key), Some(None), "{key}");
         }
+    }
+
+    #[test]
+    fn removed_and_added_variables() {
+        let mut git = Git::new("git");
+        git.unset_env("PATH".into());
+        git.unset_env("EMAIL".into());
+        git.set_env("EMAIL".into(), "a@example.com".into());
+        git.set_env("GIT_AUTHOR_NAME".into(), "".into());
+        let cmd = git.command(None, &["status"], &[]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        let value = |key: &str| envs.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(value("PATH"), Some(None), "not inherited");
+        assert_eq!(value("EMAIL"), Some(Some("a@example.com".as_ref())));
+        // What git will see: set here (even empty), removed, or inherited.
+        assert_eq!(git.env_var("EMAIL"), Some("a@example.com".into()));
+        assert_eq!(git.env_var("GIT_AUTHOR_NAME"), Some("".into()));
+        assert_eq!(git.env_var("PATH"), None);
+        assert_eq!(Git::new("git").env_var("PATH"), std::env::var_os("PATH"));
+        assert!(git.env_set("EMAIL") && !git.env_set("GIT_AUTHOR_NAME") && !git.env_set("PATH"));
     }
 
     #[test]

@@ -12,7 +12,8 @@ use crate::stage::StageItem;
 use crate::{Done, Request, Tab};
 use project_domain::{Change, LineRef, RepoPath, Status};
 use project_engine::{
-    DiscardLinesParams, DiscardLinesResult, DiscardParams, DiscardResult, JournalState, UndoResult,
+    DiffOptions, DiscardLinesParams, DiscardLinesResult, DiscardParams, DiscardResult,
+    JournalState, UndoResult,
 };
 use project_i18n::tr;
 use serde_json::{Value, json};
@@ -73,6 +74,8 @@ pub struct LinesPick {
     pub lines: Vec<LineRef>,
     /// The digest of the `diff.worktree` diff seen.
     pub digest: String,
+    /// The options that diff was read with (its context is part of the digest).
+    pub options: DiffOptions,
     /// The hunk (index in the file) when it is a whole hunk: only for the texts.
     pub hunk: Option<usize>,
 }
@@ -145,6 +148,8 @@ impl Discard {
                 path: path.clone(),
                 lines: pick.lines.clone(),
                 digest: pick.digest.clone(),
+                context: Some(pick.options.context),
+                whitespace: Some(pick.options.whitespace),
                 confirm,
             }),
             _ => params(&self.paths, confirm),
@@ -922,6 +927,7 @@ mod tests {
         let pick = LinesPick {
             lines: vec![LineRef::Old(2), LineRef::New(2)],
             digest: "d".to_owned(),
+            options: DiffOptions::default(),
             hunk: None,
         };
         let empty = LinesPick {
@@ -932,7 +938,13 @@ mod tests {
         let check = b.start_lines("a.rs".into(), pick.clone()).unwrap();
         assert_eq!(
             check,
-            json!({ "path": "a.rs", "lines": [{ "old": 2 }, { "new": 2 }], "digest": "d" })
+            json!({
+                "path": "a.rs",
+                "lines": [{ "old": 2 }, { "new": 2 }],
+                "digest": "d",
+                "context": 3,
+                "whitespace": "show",
+            })
         );
         let pending = b.pending().unwrap();
         assert_eq!(pending.command(), LINES_COMMAND);
@@ -990,7 +1002,7 @@ mod tests {
             path: path.clone(),
         };
         let read = |session: &mut Session| {
-            let (command, params) = target.request();
+            let (command, params) = target.request(DiffOptions::default());
             let value = registry.run(command, session, params).unwrap();
             let read: DiffWithDigests = serde_json::from_value(value.clone()).unwrap();
             let diff = Diff {

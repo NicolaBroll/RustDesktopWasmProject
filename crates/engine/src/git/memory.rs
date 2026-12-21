@@ -1,9 +1,12 @@
 //! In-memory fake repository: for command and UI tests.
 
+mod backups;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
 mod commit;
+mod config;
 mod conflict;
 mod discard;
 mod discard_lines;
@@ -12,6 +15,7 @@ mod ignore;
 mod merge;
 mod pick;
 mod rebase;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod reset;
@@ -21,6 +25,7 @@ mod stash;
 mod submodule;
 mod sync;
 mod tags;
+mod tree;
 mod worktree;
 mod write;
 
@@ -36,16 +41,19 @@ pub use worktree::{MEMORY_MAIN_WORKTREE, MemoryWorktree};
 use super::line_diff;
 use super::{
     BlameQuery, BranchDeleted, CommitOutcome, CommitRequest, ConfigEntry, ConflictResolution,
-    ConflictResolved, ConflictVersions, DiffSpec, DiscardOutcome, DiscardedFile, FetchOutcome,
-    FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex, GitMaintenance, GitOperations,
-    GitRead, GitRefs, GitRemotes, GitStash, HeadState, LineSelection, LogQuery, MergeAborted,
-    MergeOutcome, MergeRequest, OperationState, PickKind, PickRequest, PullOutcome, PullRequest,
-    PullSettings, PushOutcome, PushRequest, RebaseRequest, RefRestore, RemoteBranchDelete,
-    RemoteBranchDeleted, RemoteSnapshot, RemoteTagDelete, RepoOpener, RestoreOutcome,
-    StagedVersion, StashApplied, StashApply, StashDrop, StashDropped, StashEntry, StashPush,
-    TagPush, TagPushed, UpstreamConfig, WorktreeRestore,
+    ConflictResolved, ConflictVersions, DiffOptions, DiffSpec, DiscardOutcome, DiscardedFile,
+    FetchOutcome, FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex, GitMaintenance,
+    GitOperations, GitRead, GitRefs, GitRemotes, GitStash, HeadState, LineSelection, LogQuery,
+    MergeAborted, MergeOutcome, MergeRequest, OperationState, PickKind, PickRequest, PullOutcome,
+    PullRequest, PullSettings, PushOutcome, PushRequest, RebaseRequest, RefRestore,
+    RemoteBranchDelete, RemoteBranchDeleted, RemoteSnapshot, RemoteTagDelete, RepoOpener,
+    RestoreOutcome, StagedVersion, StashApplied, StashApply, StashDrop, StashDropped, StashEntry,
+    StashPush, TagPush, TagPushed, UpstreamConfig, WorktreeRestore,
 };
-use super::{CloneOutcome, CloneRequest, InitRequest, SearchQuery};
+use super::{
+    CloneOutcome, CloneRequest, Identity, IdentityFile, IdentityKey, IdentityPair, InitRequest,
+    SearchQuery,
+};
 use crate::{CommitGraphState, EngineError, JobContext, Message, Progress};
 use project_domain::{
     Change, ChangedFile, Commit, CommitDetails, Diff, EntryKind, FileDiff, FileLogEntry, Head, Oid,
@@ -114,8 +122,10 @@ pub struct MemoryBackend {
     /// If set, the backup of `worktree.discard_lines` fails with this message
     /// ([`MemoryBackend::fail_line_backups`]).
     line_backup_failure: Option<String>,
-    /// Name and email of the committer (`user.name`/`user.email`); `None` = not configured.
-    identity: Option<(String, String)>,
+    /// `user.name`/`user.email` of the repo's own configuration ([`MemoryBackend::set_identity`]).
+    local_identity: IdentityPair,
+    /// The user's global identity and environment, shared with the opener that opened the repo.
+    user: config::UserConfig,
     /// Configured remotes, by name.
     remotes: BTreeMap<String, MemoryRemote>,
     /// The pull configuration (`pull.rebase`, `pull.ff`), the same for all branches.
@@ -153,6 +163,9 @@ pub struct MemoryBackend {
     rebase_state: Option<MemoryRebase>,
     /// The squash merge in progress, with `operation` = `Squash`.
     squash_state: Option<crate::git::SquashRecord>,
+    /// The bisect in progress, with `operation` = `Bisect` (`memory/bisect.rs`); `None` with
+    /// a bisect set by [`MemoryBackend::set_operation`]: one just started, without marks.
+    bisect_state: Option<bisect::MemoryBisect>,
     /// There is a commit-graph ([`GitMaintenance::commit_graph`]): written by
     /// [`GitMaintenance::write_commit_graph`].
     commit_graph: bool,
@@ -163,6 +176,9 @@ pub struct MemoryBackend {
     exclude: Option<Vec<u8>>,
     /// How many backups `worktree.ignore` saved (`refs/project/backup/ignore-<n>`).
     ignore_backups: u64,
+    /// The backups removed by `backup.delete`: left in their collections (so a new backup
+    /// never gets the same name), hidden from the list and from rev resolution.
+    deleted_backups: BTreeSet<String>,
     /// The submodules ([`MemoryBackend::set_submodules`]).
     submodules: Vec<super::SubmoduleInfo>,
     /// Backups saved by `submodule.update` inside the submodules: ref, path, HEAD saved.
@@ -174,6 +190,8 @@ pub struct MemoryBackend {
     linked_worktrees: Vec<MemoryWorktree>,
     /// Paths that exist and are not empty ([`MemoryBackend::occupy_path`]).
     occupied_paths: BTreeSet<String>,
+    /// The reflogs of HEAD and of the branches, oldest entry first (`memory/reflog.rs`).
+    reflogs: BTreeMap<String, Vec<reflog::MemoryReflogEntry>>,
 }
 
 impl Default for MemoryBackend {
@@ -201,7 +219,8 @@ impl MemoryBackend {
             clean_backups: Vec::new(),
             line_backups: Vec::new(),
             line_backup_failure: None,
-            identity: None,
+            local_identity: IdentityPair::default(),
+            user: config::UserConfig::default(),
             remotes: BTreeMap::new(),
             pull_settings: PullSettings::default(),
             pre_push_failure: None,
@@ -218,16 +237,19 @@ impl MemoryBackend {
             merge_state: None,
             rebase_state: None,
             squash_state: None,
+            bisect_state: None,
             commit_graph: false,
             tag_objects: BTreeMap::new(),
             exclude: None,
             ignore_backups: 0,
+            deleted_backups: BTreeSet::new(),
             submodules: Vec::new(),
             lfs_files: Default::default(),
             lfs_installed: true,
             submodule_backups: Vec::new(),
             linked_worktrees: Vec::new(),
             occupied_paths: BTreeSet::new(),
+            reflogs: BTreeMap::new(),
         }
     }
 
@@ -287,12 +309,6 @@ impl MemoryBackend {
         &self.commit_backups
     }
 
-    /// Identity of the committer, like `user.name` and `user.email`. Without it (the default of
-    /// [`MemoryBackend::new`]) a commit fails, like git without an identity.
-    pub fn set_identity(&mut self, name: &str, email: &str) {
-        self.identity = Some((name.to_owned(), email.to_owned()));
-    }
-
     /// The content of blob `id`, if known.
     pub fn blob(&self, id: Oid) -> Option<&[u8]> {
         self.blobs.get(&id).map(Vec::as_slice)
@@ -347,6 +363,7 @@ impl MemoryBackend {
         self.merge_state = None;
         self.rebase_state = None;
         self.squash_state = None;
+        self.bisect_state = None;
     }
 
     fn set_ref(&mut self, name: String, target: Oid, tag_object: Option<Oid>) {
@@ -379,7 +396,11 @@ impl MemoryBackend {
         }
         // Commit backups are refs too (`refs/project/backup/...`).
         // A backup of a tag object (`tag.delete`, `remote.delete_tag`) leads to its commit, like `^{commit}`.
-        if let Some((_, id)) = self.commit_backups.iter().find(|(name, _)| name == rev) {
+        if let Some((_, id)) = self
+            .commit_backups
+            .iter()
+            .find(|(name, _)| name == rev && !self.deleted_backups.contains(name))
+        {
             return Ok(self.tag_objects.get(id).copied().unwrap_or(*id));
         }
         let hex = rev.to_ascii_lowercase();
@@ -478,6 +499,7 @@ fn file_diff<'a>(
     similarity: Option<u8>,
     old: Option<Side<'a>>,
     new: Option<Side<'a>>,
+    options: DiffOptions,
 ) -> FileDiff {
     let zero = Oid::from_bytes([0; Oid::LEN]);
     let mut file = FileDiff {
@@ -515,7 +537,7 @@ fn file_diff<'a>(
     match (content(old), content(new)) {
         // Like git: binary if there is a NUL in the first 8000 bytes.
         (Some(o), Some(n)) if !is_binary(o) && !is_binary(n) => {
-            file.hunks = line_diff::hunks(o, n);
+            file.hunks = line_diff::hunks_with(o, n, options);
         }
         _ => file.binary = true,
     }
@@ -560,17 +582,17 @@ impl MemoryBackend {
     }
 
     /// The files of commit `rev` relative to the first parent, from the files of `show_commit`.
-    fn commit_diff(&self, rev: &str) -> Result<Vec<FileDiff>, EngineError> {
+    fn commit_diff(&self, rev: &str, options: DiffOptions) -> Result<Vec<FileDiff>, EngineError> {
         let details = self.show_commit(rev)?;
-        Ok(self.changes_diff(&details.files))
+        Ok(self.changes_diff(&details.files, options))
     }
 
     /// Commit `to` relative to commit `from`, from their trees. Renames: only exact ones (a
     /// deleted file and an added file with the same blob), paired by path order.
-    fn range_diff(&self, from: Oid, to: Oid) -> Vec<FileDiff> {
+    fn range_diff(&self, from: Oid, to: Oid, options: DiffOptions) -> Vec<FileDiff> {
         // `from` is the first parent: the changes of the commit (with its renames), as `diff.commit`.
         if self.commits.get(&to).and_then(|c| c.parents.first()) == Some(&from) {
-            return self.changes_diff(self.changes.get(&to).map_or(&[], Vec::as_slice));
+            return self.changes_diff(self.changes.get(&to).map_or(&[], Vec::as_slice), options);
         }
         let mut changes = commit::tree_changes(&self.tree_at(from), &self.tree_at(to));
         let mut i = 0;
@@ -600,11 +622,11 @@ impl MemoryBackend {
                 None => i += 1,
             }
         }
-        self.changes_diff(&changes)
+        self.changes_diff(&changes, options)
     }
 
     /// The [`FileDiff`]s of the files `changes`, with the contents of the known blobs.
-    fn changes_diff(&self, changes: &[ChangedFile]) -> Vec<FileDiff> {
+    fn changes_diff(&self, changes: &[ChangedFile], options: DiffOptions) -> Vec<FileDiff> {
         changes
             .iter()
             .map(|f| {
@@ -615,13 +637,14 @@ impl MemoryBackend {
                     f.score,
                     self.side(f.old_mode, f.old_oid),
                     self.side(f.new_mode, f.new_oid),
+                    options,
                 )
             })
             .collect()
     }
 
     /// Index relative to HEAD, from the status entries.
-    fn index_diff(&self) -> Vec<FileDiff> {
+    fn index_diff(&self, options: DiffOptions) -> Vec<FileDiff> {
         let mut files = Vec::new();
         for entry in &self.entries {
             let (info, original, score) = match &entry.kind {
@@ -657,13 +680,14 @@ impl MemoryBackend {
                 score,
                 old,
                 new,
+                options,
             ));
         }
         files
     }
 
     /// Worktree relative to the index, from the status entries and the worktree files.
-    fn worktree_diff(&self) -> Vec<FileDiff> {
+    fn worktree_diff(&self, options: DiffOptions) -> Vec<FileDiff> {
         let mut files = Vec::new();
         for entry in &self.entries {
             let info = match &entry.kind {
@@ -702,6 +726,7 @@ impl MemoryBackend {
                 None,
                 old,
                 new,
+                options,
             ));
         }
         files
@@ -856,13 +881,24 @@ impl GitRead for MemoryBackend {
         })
     }
 
-    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError> {
+    fn diff_with(&self, spec: &DiffSpec, options: DiffOptions) -> Result<Diff, EngineError> {
         let mut files = match spec {
-            DiffSpec::Worktree { .. } => self.worktree_diff(),
-            DiffSpec::Index { .. } => self.index_diff(),
-            DiffSpec::Commit { rev, .. } => self.commit_diff(rev)?,
-            DiffSpec::Range { from, to, .. } => self.range_diff(*from, *to),
+            DiffSpec::Worktree { .. } => self.worktree_diff(options),
+            DiffSpec::Index { .. } => self.index_diff(options),
+            DiffSpec::Commit { rev, .. } => self.commit_diff(rev, options)?,
+            DiffSpec::Range { from, to, .. } => self.range_diff(*from, *to, options),
         };
+        if !options.partial() {
+            // Like `git diff -w`: a file whose changes are all hidden is not listed, unless
+            // something else changed (mode, rename, added or deleted file).
+            files.retain(|f| {
+                f.binary
+                    || !f.hunks.is_empty()
+                    || f.change != Change::Modified
+                    || f.old_mode != f.new_mode
+                    || f.old_oid == f.new_oid
+            });
+        }
         if let Some(path) = spec.path() {
             files.retain(|f| f.new_path == *path || f.old_path == *path);
         }
@@ -919,6 +955,43 @@ impl GitRead for MemoryBackend {
             installed: self.lfs_installed,
         })
     }
+
+    fn backups(&self) -> Result<Vec<super::BackupInfo>, EngineError> {
+        Ok(self.list_backups())
+    }
+
+    fn reflog(&self, query: &super::ReflogQuery) -> Result<super::ReflogPage, EngineError> {
+        self.read_reflog(query)
+    }
+
+    /// Only the repo's own operation: the linked worktrees of the model have no operation
+    /// state of their own.
+    fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
+        let state = self.operation_info();
+        let rebase = state.rebase.map(|r| r.backup);
+        let squash = state.squash.map(|r| r.backup);
+        Ok(rebase.into_iter().chain(squash).collect())
+    }
+
+    fn tree_entry(
+        &self,
+        rev: &Oid,
+        path: &RepoPath,
+    ) -> Result<Option<super::TreeEntry>, EngineError> {
+        self.memory_tree_entry(rev, path)
+    }
+
+    fn tree(
+        &self,
+        rev: &Oid,
+        path: Option<&RepoPath>,
+    ) -> Result<Vec<super::TreeEntry>, EngineError> {
+        self.memory_tree(rev, path)
+    }
+
+    fn blob_head(&self, oid: &Oid, max_bytes: u64) -> Result<Vec<u8>, EngineError> {
+        self.memory_blob_head(oid, max_bytes)
+    }
 }
 
 impl GitIndex for MemoryBackend {
@@ -935,7 +1008,19 @@ impl GitIndex for MemoryBackend {
     }
 
     fn commit(&mut self, request: &CommitRequest) -> Result<CommitOutcome, EngineError> {
-        self.create_commit(request)
+        let kind = if request.amend {
+            "commit (amend)"
+        } else if self.head_target().is_none() {
+            "commit (initial)"
+        } else if self.operation == Some(Operation::Merge) {
+            "commit (merge)"
+        } else {
+            "commit"
+        };
+        self.logged(
+            |repo, _| format!("{kind}: {}", repo.head_subject()),
+            |repo| repo.create_commit(request),
+        )
     }
 
     fn discard(
@@ -1001,11 +1086,33 @@ impl GitIndex for MemoryBackend {
     ) -> Result<RestoreOutcome, EngineError> {
         self.restore_ignore_file(request)
     }
+
+    fn restore_file_plan(
+        &self,
+        path: &RepoPath,
+        rev: &Oid,
+    ) -> Result<super::FileRestorePlan, EngineError> {
+        self.plan_restore_file(path, rev)
+    }
+
+    fn restore_file(
+        &mut self,
+        plan: &super::FileRestorePlan,
+    ) -> Result<super::FileRestoreOutcome, EngineError> {
+        self.restore_file_at(plan)
+    }
 }
 
 impl GitRefs for MemoryBackend {
+    fn delete_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError> {
+        self.remove_backups(refs)
+    }
+
     fn reset(&mut self, request: &super::ResetRequest) -> Result<super::ResetOutcome, EngineError> {
-        self.reset_head(request)
+        self.logged(
+            |_, _| request.refs.reflog.clone(),
+            |repo| repo.reset_head(request),
+        )
     }
 
     fn restore_refs(&mut self, request: &RefRestore) -> Result<RestoreOutcome, EngineError> {
@@ -1019,13 +1126,16 @@ impl GitRefs for MemoryBackend {
             *budget -= 1;
         }
         Ok(RestoreOutcome {
-            backups: self.restore(request)?,
+            backups: self.logged(|_, _| request.reflog.clone(), |repo| repo.restore(request))?,
             warnings: Vec::new(),
         })
     }
 
     fn create_branch(&mut self, name: &str, target: &Oid) -> Result<(), EngineError> {
-        self.create_local_branch(name, target)
+        self.logged(
+            |_, _| format!("project: branch.create {name} at {target}"),
+            |repo| repo.create_local_branch(name, target),
+        )
     }
 
     fn create_tag(
@@ -1038,7 +1148,10 @@ impl GitRefs for MemoryBackend {
     }
 
     fn reset_branch(&mut self, request: &RefRestore) -> Result<RestoreOutcome, EngineError> {
-        self.reset_keep(request)
+        self.logged(
+            |_, _| request.reflog.clone(),
+            |repo| repo.reset_keep(request),
+        )
     }
 
     fn delete_tag(&mut self, name: &str, expected: &Oid) -> Result<String, EngineError> {
@@ -1046,11 +1159,17 @@ impl GitRefs for MemoryBackend {
     }
 
     fn checkout(&mut self, target: &HeadState) -> Result<RestoreOutcome, EngineError> {
-        self.checkout_head(target)
+        self.logged(
+            |repo, before| repo.checkout_message(before),
+            |repo| repo.checkout_head(target),
+        )
     }
 
     fn delete_branch(&mut self, name: &str, expected: &Oid) -> Result<BranchDeleted, EngineError> {
-        self.delete_local_branch(name, expected)
+        self.logged(
+            |_, _| format!("project: branch.delete {name} (was {expected})"),
+            |repo| repo.delete_local_branch(name, expected),
+        )
     }
 
     fn rename_branch(
@@ -1059,7 +1178,13 @@ impl GitRefs for MemoryBackend {
         to: &str,
         expected: &Oid,
     ) -> Result<RestoreOutcome, EngineError> {
-        self.rename_local_branch(from, to, expected)
+        let message = format!("Branch: renamed {HEADS}{from} to {HEADS}{to}");
+        self.logged_rename(
+            &format!("{HEADS}{from}"),
+            &format!("{HEADS}{to}"),
+            &message,
+            |repo| repo.rename_local_branch(from, to, expected),
+        )
     }
 
     fn restore_branch_config(
@@ -1095,7 +1220,10 @@ impl GitRemotes for MemoryBackend {
         request: &FetchRequest,
         job: &JobContext,
     ) -> Result<FetchOutcome, EngineError> {
-        self.fetch_remote(request, job)
+        self.logged(
+            |_, _| format!("fetch {}", request.remote),
+            |repo| repo.fetch_remote(request, job),
+        )
     }
 
     fn upstream(&self, branch: &str) -> Result<Option<UpstreamConfig>, EngineError> {
@@ -1116,7 +1244,10 @@ impl GitRemotes for MemoryBackend {
     }
 
     fn pull(&mut self, request: &PullRequest) -> Result<PullOutcome, EngineError> {
-        self.pull_upstream(request)
+        self.logged(
+            |_, _| "project: remote.pull".to_owned(),
+            |repo| repo.pull_upstream(request),
+        )
     }
 
     fn push(
@@ -1124,7 +1255,10 @@ impl GitRemotes for MemoryBackend {
         request: &PushRequest,
         job: &JobContext,
     ) -> Result<PushOutcome, EngineError> {
-        self.push_branch(request, job)
+        self.logged(
+            |_, _| "update by push".to_owned(),
+            |repo| repo.push_branch(request, job),
+        )
     }
 
     fn delete_remote_branch(
@@ -1132,7 +1266,10 @@ impl GitRemotes for MemoryBackend {
         request: &RemoteBranchDelete,
         job: &JobContext,
     ) -> Result<RemoteBranchDeleted, EngineError> {
-        self.delete_branch_on_remote(request, job)
+        self.logged(
+            |_, _| "update by push".to_owned(),
+            |repo| repo.delete_branch_on_remote(request, job),
+        )
     }
 
     fn remote_tag(
@@ -1186,7 +1323,12 @@ impl GitRemotes for MemoryBackend {
     }
 
     fn rename_remote(&mut self, from: &str, to: &str) -> Result<Vec<Message>, EngineError> {
-        self.rename_memory_remote(from, to)
+        self.logged_rename(
+            &format!("{REMOTES}{from}/"),
+            &format!("{REMOTES}{to}/"),
+            &format!("remote: renamed {from} to {to}"),
+            |repo| repo.rename_memory_remote(from, to),
+        )
     }
 }
 
@@ -1225,7 +1367,21 @@ impl GitOperations for MemoryBackend {
     }
 
     fn merge(&mut self, request: &MergeRequest) -> Result<MergeOutcome, EngineError> {
-        self.merge_commit(request)
+        self.logged(
+            |repo, _| {
+                let merged = repo
+                    .head_target()
+                    .and_then(|id| repo.commits.get(&id))
+                    .is_some_and(Commit::is_merge);
+                let how = if merged {
+                    "Merge made by the 'ort' strategy."
+                } else {
+                    "Fast-forward"
+                };
+                format!("project: merge.start: {how}")
+            },
+            |repo| repo.merge_commit(request),
+        )
     }
 
     fn merge_abort(&mut self) -> Result<MergeAborted, EngineError> {
@@ -1236,8 +1392,41 @@ impl GitOperations for MemoryBackend {
         Ok(self.operation_info())
     }
 
+    fn bisect_state(&self) -> Result<Option<crate::git::BisectState>, EngineError> {
+        Ok(self.read_bisect())
+    }
+
+    fn bisect_start(
+        &mut self,
+        request: &crate::git::BisectStart,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.start_bisect(request)
+    }
+
+    fn bisect_mark(
+        &mut self,
+        request: &crate::git::BisectMarkRequest,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.mark_bisect(request)
+    }
+
+    fn bisect_resume(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.resume_bisect()
+    }
+
+    fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.reset_bisect()
+    }
+
     fn pick(&mut self, request: &PickRequest) -> Result<MergeOutcome, EngineError> {
-        self.pick_commit(request)
+        let id = match request.kind {
+            PickKind::CherryPick => "commit.cherry_pick",
+            PickKind::Revert => "commit.revert",
+        };
+        self.logged(
+            |repo, _| format!("project: {id}: {}", repo.head_subject()),
+            |repo| repo.pick_commit(request),
+        )
     }
 
     fn pick_abort(&mut self, kind: PickKind) -> Result<MergeAborted, EngineError> {
@@ -1245,15 +1434,29 @@ impl GitOperations for MemoryBackend {
     }
 
     fn rebase(&mut self, request: &RebaseRequest) -> Result<MergeOutcome, EngineError> {
-        self.rebase_start(request)
+        self.logged(
+            |repo, _| repo.rebase_message("rebase.start"),
+            |repo| repo.rebase_start(request),
+        )
     }
 
     fn rebase_continue(&mut self) -> Result<MergeOutcome, EngineError> {
-        self.rebase_go_on()
+        self.logged(
+            |repo, _| repo.rebase_message("rebase.continue"),
+            MemoryBackend::rebase_go_on,
+        )
     }
 
     fn rebase_abort(&mut self) -> Result<MergeAborted, EngineError> {
-        self.rebase_stop()
+        self.logged(
+            |repo, _| {
+                format!(
+                    "project: rebase.abort (abort): returning to {}",
+                    repo.head_ref_name()
+                )
+            },
+            MemoryBackend::rebase_stop,
+        )
     }
 }
 
@@ -1326,6 +1529,8 @@ impl GitMaintenance for MemoryBackend {
 #[derive(Debug, Default)]
 pub struct MemoryOpener {
     state: Mutex<OpenerState>,
+    /// The user's global identity and environment: every repo opened here shares it.
+    user: config::UserConfig,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1342,6 +1547,7 @@ impl Clone for MemoryOpener {
     fn clone(&self) -> Self {
         Self {
             state: Mutex::new(self.lock().clone()),
+            user: self.user.detached(),
         }
     }
 }
@@ -1379,7 +1585,8 @@ impl MemoryOpener {
 
     /// A copy of the repo registered at `path`, if any.
     pub fn repo(&self, path: &str) -> Option<MemoryBackend> {
-        self.lock().repos.get(path).cloned()
+        let repo = self.lock().repos.get(path).cloned()?;
+        Some(repo.with_user(&self.user))
     }
 
     /// `path` is a non-empty folder (or a file) that is not a repo: clone and init refuse it.
@@ -1405,7 +1612,7 @@ impl RepoOpener for MemoryOpener {
     fn open(&self, path: &str) -> Result<Box<dyn GitBackend>, EngineError> {
         let state = self.lock();
         match state.repos.get(path) {
-            Some(repo) => Ok(Box::new(repo.clone())),
+            Some(repo) => Ok(Box::new(repo.clone().with_user(&self.user))),
             None => {
                 let known: Vec<&str> = state.repos.keys().map(String::as_str).collect();
                 Err(EngineError::RepoNotFound {
@@ -1471,5 +1678,21 @@ impl RepoOpener for MemoryOpener {
             MemoryBackend::initialized(request.branch.as_deref()),
         );
         Ok(())
+    }
+
+    fn identity(&self) -> Result<Identity, EngineError> {
+        Ok(self.user_identity())
+    }
+
+    fn global_identity_file(&self) -> Result<IdentityFile, EngineError> {
+        Ok(self.user_identity_file())
+    }
+
+    fn set_global_identity(
+        &self,
+        key: IdentityKey,
+        value: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.set_user_identity(key, value)
     }
 }

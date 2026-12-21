@@ -1,0 +1,30 @@
+# The files of a commit (tree.rs, view/tree_view.rs): the tree in the details panel, a file read-only.
+
+tree-browse = Browse the files of this commit
+tree-browse-hint = Every file of commit { $id } in the panel on the right, in place of the changed files
+tree-tab-changes = Changed files
+tree-tab-changes-hint = The files this commit changed
+tree-tab-all = All files
+tree-tab-all-hint = Every file of commit { $id }, as a tree: a file opens read-only
+tree-loading = Loading…
+tree-empty = No files
+tree-failed = This folder could not be read
+tree-retry = Retry
+tree-kind-dir = folder
+tree-kind-file = file
+tree-kind-symlink = symbolic link
+tree-kind-submodule = submodule
+tree-dir-hint = { $path }: click to open or close the folder
+tree-file-hint = { $path } ({ $kind }): click to open it read-only; right click for blame, history and restore
+tree-submodule-hint = Submodule { $path } at commit { $id }: its files are in another repository
+tree-open = Open
+tree-file-loading = Reading the file…
+tree-file-close = < Graph
+tree-file-close-hint = Close the file and go back to the graph (Esc)
+tree-file-at = at commit { $id }, read-only
+tree-file-binary = Binary file ({ $size }): not shown
+tree-file-empty = Empty file
+tree-file-truncated = Truncated at { $shown }: only the start of the file ({ $size } in all) is shown
+tree-file-lfs = Git LFS pointer: the file itself is stored in Git LFS and is not downloaded, this is the pointer git keeps
+tree-file-link = Symbolic link: the text is its target
+tree-file-lossy = Not valid UTF-8: the bytes that are not are shown as �

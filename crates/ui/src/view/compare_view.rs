@@ -79,7 +79,15 @@ pub(crate) fn compare_panel(
         }
         Some(Ok(compared)) => {
             let source = compared.source(comparison.merge_base);
-            changed_files(ui, source, compared.to, &compared.files, open, actions);
+            changed_files(
+                ui,
+                source,
+                compared.to,
+                &compared.files,
+                open,
+                None,
+                actions,
+            );
         }
     }
 }

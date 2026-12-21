@@ -1,5 +1,5 @@
-//! The app's preferences (theme, language, diff layout, automatic fetch, UI scale, dates of the
-//! commit list), the "Settings…" window that changes them and their persistence between launches.
+//! The app's preferences (theme, language, diff layout and options, automatic fetch, UI scale,
+//! dates of the commit list), the "Settings…" window that changes them and their persistence between launches.
 //!
 //! They live in the eframe storage under their own key, next to the tabs, and never go through
 //! the `Registry`: they do not touch the repo. Every field has a default and unknown fields or
@@ -8,8 +8,11 @@
 //! Adding a setting: a field of [`Settings`], a variant of [`Change`] (the window, a menu or a
 //! view push it in an [`Action::Change`]) and its row in the section that shows it. Adding
 //! a section: a variant of [`Section`] and its arm in `view/settings_view.rs`.
+//!
+//! The "Git" section is not a setting of the app: it shows git's own `user.name` and
+//! `user.email`, read and saved through the `Registry` ([`crate::identity`], S65).
 
-use project_engine::Platform;
+use project_engine::{DiffOptions, DiffWhitespace, Platform};
 use project_i18n::Lang;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +27,11 @@ pub(crate) enum Action {
     Section(Section),
     /// Changes a setting (from the window, the theme menu or the diff view).
     Change(Change),
+    /// "Set name and email…" of a commit that failed without them: opens the window on the
+    /// "Git" section, the keyboard in its first empty field.
+    SetIdentity,
+    /// The form of the "Git" section.
+    Identity(crate::identity::Action),
 }
 
 /// Opens the window (Ctrl+, or Cmd+, on macOS).
@@ -276,8 +284,99 @@ impl From<DateFormat> for &'static str {
     }
 }
 
+/// Whether the diffs show whitespace differences (S66): the `"whitespace"` parameter of
+/// `diff.*`. Saved by name; an unknown name (a newer version's) is the default, shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub(crate) enum Whitespace {
+    #[default]
+    Show,
+    /// Changes in the amount of whitespace are ignored (`git diff -b`).
+    IgnoreChange,
+    /// All whitespace is ignored (`git diff -w`).
+    IgnoreAll,
+}
+
+impl Whitespace {
+    /// The value the engine takes.
+    pub(crate) fn engine(self) -> DiffWhitespace {
+        match self {
+            Whitespace::Show => DiffWhitespace::Show,
+            Whitespace::IgnoreChange => DiffWhitespace::IgnoreChange,
+            Whitespace::IgnoreAll => DiffWhitespace::IgnoreAll,
+        }
+    }
+}
+
+impl From<String> for Whitespace {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "ignore_change" => Whitespace::IgnoreChange,
+            "ignore_all" => Whitespace::IgnoreAll,
+            _ => Whitespace::Show,
+        }
+    }
+}
+
+impl From<Whitespace> for &'static str {
+    fn from(whitespace: Whitespace) -> Self {
+        match whitespace {
+            Whitespace::Show => "show",
+            Whitespace::IgnoreChange => "ignore_change",
+            Whitespace::IgnoreAll => "ignore_all",
+        }
+    }
+}
+
+/// The context lines around each change of a diff (S66): 3, 10, 25 or the whole file. Saved as
+/// the number of lines; any other number (out of range, a newer version's) is the default, 3.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "u32", into = "u32")]
+pub(crate) enum Context {
+    #[default]
+    Three,
+    Ten,
+    TwentyFive,
+    /// The largest context the engine takes: in practice the whole file.
+    WholeFile,
+}
+
+impl Context {
+    pub(crate) const ALL: [Context; 4] = [
+        Context::Three,
+        Context::Ten,
+        Context::TwentyFive,
+        Context::WholeFile,
+    ];
+
+    /// The `"context"` parameter of `diff.*` and of the line commands.
+    pub(crate) fn lines(self) -> u32 {
+        match self {
+            Context::Three => DiffOptions::DEFAULT_CONTEXT,
+            Context::Ten => 10,
+            Context::TwentyFive => 25,
+            Context::WholeFile => DiffOptions::MAX_CONTEXT,
+        }
+    }
+}
+
+impl From<u32> for Context {
+    fn from(lines: u32) -> Self {
+        Context::ALL
+            .into_iter()
+            .find(|c| c.lines() == lines)
+            .unwrap_or_default()
+    }
+}
+
+impl From<Context> for u32 {
+    fn from(context: Context) -> Self {
+        context.lines()
+    }
+}
+
 /// What survives between launches; missing fields take their default.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
     pub theme: Theme,
@@ -295,6 +394,41 @@ pub(crate) struct Settings {
     /// The "External editor" command line (S60): `{file}` stands for the file's path; blank: the
     /// system's default application (see `Platform::open_file`).
     pub editor: String,
+    /// Whitespace differences in the diffs: shown or ignored.
+    pub diff_whitespace: Whitespace,
+    /// The context lines of the diffs.
+    pub diff_context: Context,
+    /// "Colour the code in diffs" (S67): diff, blame and conflict panes coloured by language.
+    pub colour_code: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            language: Language::default(),
+            diff_split: false,
+            fetch_minutes: FetchInterval::default(),
+            scale: Scale::default(),
+            dates: DateFormat::default(),
+            skip_detach_confirm: false,
+            editor: String::new(),
+            diff_whitespace: Whitespace::default(),
+            diff_context: Context::default(),
+            colour_code: true,
+        }
+    }
+}
+
+/// The settings the diff view draws: its layout and the options chosen in its menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DiffPrefs {
+    /// Side by side (`true`) or unified: the toolbar changes it.
+    pub split: bool,
+    pub whitespace: Whitespace,
+    pub context: Context,
+    /// The code is coloured by language (S67).
+    pub colour: bool,
 }
 
 /// One setting changed, from the window, the theme menu or the diff view.
@@ -310,6 +444,12 @@ pub(crate) enum Change {
     SkipDetachConfirm(bool),
     /// The "External editor" command line.
     Editor(String),
+    /// Whitespace differences of the diffs shown or ignored (the diff's options menu).
+    DiffWhitespace(Whitespace),
+    /// The context lines of the diffs (the diff's options menu).
+    DiffContext(Context),
+    /// "Colour the code in diffs" on or off.
+    ColourCode(bool),
 }
 
 impl Settings {
@@ -331,6 +471,27 @@ impl Settings {
             dates: DateFormat::default(),
             skip_detach_confirm: false,
             editor: String::new(),
+            diff_whitespace: Whitespace::default(),
+            diff_context: Context::default(),
+            colour_code: true,
+        }
+    }
+
+    /// How the diff view is laid out and which options its menu shows as chosen.
+    pub(crate) fn diff_prefs(&self) -> DiffPrefs {
+        DiffPrefs {
+            split: self.diff_split,
+            whitespace: self.diff_whitespace,
+            context: self.diff_context,
+            colour: self.colour_code,
+        }
+    }
+
+    /// The options every diff is asked with (S66): the same for all the tabs and repos.
+    pub(crate) fn diff_options(&self) -> DiffOptions {
+        DiffOptions {
+            whitespace: self.diff_whitespace.engine(),
+            context: self.diff_context.lines(),
         }
     }
 
@@ -344,6 +505,9 @@ impl Settings {
             Change::Dates(dates) => self.dates = dates,
             Change::SkipDetachConfirm(skip) => self.skip_detach_confirm = skip,
             Change::Editor(editor) => self.editor = editor,
+            Change::DiffWhitespace(whitespace) => self.diff_whitespace = whitespace,
+            Change::DiffContext(context) => self.diff_context = context,
+            Change::ColourCode(on) => self.colour_code = on,
         }
     }
 
@@ -366,10 +530,12 @@ pub(crate) enum Section {
     #[default]
     General,
     Remotes,
+    /// Git's name and email ([`crate::identity`]).
+    Git,
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 2] = [Section::General, Section::Remotes];
+    pub(crate) const ALL: [Section; 3] = [Section::General, Section::Remotes, Section::Git];
 }
 
 /// The "Settings…" window: whether it is open and the section shown.
@@ -394,11 +560,14 @@ mod tests {
             dates: DateFormat::Relative,
             skip_detach_confirm: true,
             editor: "code -g '{file}'".to_owned(),
+            diff_whitespace: Whitespace::IgnoreAll,
+            diff_context: Context::WholeFile,
+            colour_code: false,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert_eq!(
             json,
-            r#"{"theme":"dark","language":"it","diff_split":true,"fetch_minutes":15,"scale":120,"dates":"relative","skip_detach_confirm":true,"editor":"code -g '{file}'"}"#
+            r#"{"theme":"dark","language":"it","diff_split":true,"fetch_minutes":15,"scale":120,"dates":"relative","skip_detach_confirm":true,"editor":"code -g '{file}'","diff_whitespace":"ignore_all","diff_context":100000,"colour_code":false}"#
         );
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
     }
@@ -431,6 +600,60 @@ mod tests {
             serde_json::from_str::<Settings>("{}").unwrap(),
             Settings::default()
         );
+    }
+
+    /// S67: "Colour the code in diffs" is on by default, in a save from before it too; turned
+    /// off it stays off, and the diff view reads it from the prefs.
+    #[test]
+    fn colour_code_is_on_by_default_and_saved() {
+        assert!(Settings::default().colour_code);
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(old.colour_code, "a save from before S67");
+        assert!(old.diff_prefs().colour);
+        let mut settings = Settings::default();
+        settings.change(Change::ColourCode(false));
+        assert!(!settings.diff_prefs().colour);
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!back.colour_code);
+    }
+
+    /// S66: the diff options are saved by name and number; a value this version does not know
+    /// (another name, a context that is not one of the four, one above the engine's maximum)
+    /// is the default, and the other settings are kept.
+    #[test]
+    fn diff_options_are_saved_and_unknown_values_fall_back() {
+        assert_eq!(Settings::default().diff_options(), DiffOptions::default());
+        let saved: Settings = serde_json::from_str(
+            r#"{"theme":"dark","diff_whitespace":"ignore_change","diff_context":25}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            saved.diff_options(),
+            DiffOptions {
+                whitespace: DiffWhitespace::IgnoreChange,
+                context: 25,
+            }
+        );
+        for context in Context::ALL {
+            let settings = Settings {
+                diff_context: context,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&settings).unwrap();
+            assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), settings);
+            assert!(context.lines() <= DiffOptions::MAX_CONTEXT);
+        }
+        assert_eq!(Context::WholeFile.lines(), DiffOptions::MAX_CONTEXT);
+        for bad in [
+            r#"{"theme":"dark","diff_whitespace":"ignore_tabs","diff_context":7}"#,
+            r#"{"theme":"dark","diff_whitespace":"","diff_context":0}"#,
+            r#"{"theme":"dark","diff_whitespace":"IGNORE_ALL","diff_context":4000000000}"#,
+        ] {
+            let loaded: Settings = serde_json::from_str(bad).unwrap();
+            assert_eq!(loaded.diff_options(), DiffOptions::default(), "{bad}");
+            assert_eq!(loaded.theme, Theme::Dark, "the rest is kept: {bad}");
+        }
     }
 
     #[test]

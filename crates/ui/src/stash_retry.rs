@@ -1,4 +1,4 @@
-//! "Stash and retry" (U68): a merge, cherry-pick, revert, pull or checkout refused for local
+//! "Stash and retry" (U68): a merge, cherry-pick, revert, pull, checkout or bisect step refused for local
 //! changes is sent again right after the stash that sets those changes aside. Data only, no
 //! egui: tested with unit tests.
 //!
@@ -20,8 +20,8 @@
 //!   are.
 
 use crate::failure::Source;
-use crate::{RepoView, Request, Tab, Ticket, branch, merge, sync};
-use project_domain::{Head, Status};
+use crate::{RepoView, Request, Tab, Ticket, bisect, branch, merge, sync};
+use project_domain::{Head, Operation, Status};
 use project_i18n::tr;
 use serde_json::Value;
 
@@ -35,6 +35,9 @@ pub enum Route {
     Merge(merge::Op, merge::Starting),
     /// `branch.checkout`, `commit.checkout`.
     Checkout(branch::Op, branch::Checkout),
+    /// `bisect.start`, `bisect.mark`, `bisect.reset` (S70): a step whose checkout would
+    /// overwrite the local changes.
+    Bisect(bisect::Op, bisect::Sending),
 }
 
 /// A command refused for local changes, to send again after a stash.
@@ -89,6 +92,7 @@ impl Retry {
             Route::Pull(request) => request.op.command(),
             Route::Merge(op, _) => op.command(),
             Route::Checkout(op, _) => op.command(),
+            Route::Bisect(op, _) => op.command(),
         }
     }
 
@@ -107,12 +111,17 @@ impl Retry {
 
     /// Whether the command can be sent again after the stash. `status`: the one that came back
     /// with the answer of `stash.push` (`None`: not reread). Only on the same branch and commit
-    /// as when it was refused, and with no operation in progress.
+    /// as when it was refused, and with no operation in progress (but the bisect a step of the
+    /// bisect belongs to: the stash is allowed during a bisect for this).
     pub fn check(&self, status: Option<&Status>) -> Result<(), Dropped> {
         let (Some(head), Some(status)) = (&self.head, status) else {
             return Err(Dropped::Unknown);
         };
-        if status.operation.is_some() {
+        let expected = match &self.route {
+            Route::Bisect(bisect::Op::Mark(_) | bisect::Op::Reset, _) => Some(Operation::Bisect),
+            _ => None,
+        };
+        if status.operation != expected {
             Err(Dropped::Operation)
         } else if status.head != *head {
             Err(Dropped::Head)
@@ -158,6 +167,7 @@ impl RepoView {
             self.sync.failure_mut(),
             self.merge.failure_mut(),
             self.branch.refusal_mut(),
+            self.bisect.refusal_mut(),
         ];
         for failure in failures.into_iter().flatten() {
             if let Some(retry) = &mut failure.retry {
@@ -174,7 +184,8 @@ impl RepoView {
             Source::Sync => self.sync.failure_mut(),
             Source::Merge => self.merge.failure_mut(),
             Source::Checkout => self.branch.refusal_mut(),
-            Source::Fetch | Source::Remotes => None,
+            Source::Bisect => self.bisect.refusal_mut(),
+            Source::Fetch | Source::Remotes | Source::Identity => None,
         }?;
         failure.retry.take().map(|retry| *retry)
     }
@@ -204,7 +215,8 @@ impl Tab {
             || repo.modal_open()
             || repo.sync.running().is_some()
             || repo.merge.busy()
-            || repo.branch.busy();
+            || repo.branch.busy()
+            || repo.bisect.busy();
         let checked = if busy {
             Err(Dropped::Busy)
         } else {
@@ -237,6 +249,10 @@ impl Tab {
             Route::Checkout(op, checkout) => {
                 repo.branch.restart_checkout(checkout);
                 Request::Branch(generation, op)
+            }
+            Route::Bisect(op, sending) => {
+                repo.bisect.restart(sending);
+                Request::Bisect(generation, op)
             }
         };
         self.pending.insert(ticket, request);

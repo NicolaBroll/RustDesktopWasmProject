@@ -17,6 +17,10 @@ mod session;
 #[cfg(test)]
 mod test_util;
 
+pub use builtin::backup::{BackupDeleteParams, BackupDeleteResult, BackupListResult};
+pub use builtin::bisect::{
+    BisectMarkParams, BisectNoParams, BisectResetResult, BisectStartParams, BisectStepResult,
+};
 pub use builtin::branch::{
     BranchCheckoutParams, BranchCheckoutResult, BranchCreateParams, BranchCreateResult,
     BranchDeleteParams, BranchDeleteResult, BranchRenameParams, BranchRenameResult,
@@ -44,6 +48,7 @@ pub use builtin::rebase::{
     RebaseContinueResult, RebasePlanParams, RebasePlanResult, RebasePlanStep, RebaseStartParams,
     RebaseStartResult,
 };
+pub use builtin::reflog::RepoReflogParams;
 pub use builtin::remote::{RefUpdate, RemoteFetchParams, RemoteFetchResult};
 pub use builtin::remote_branch::{RemoteDeleteBranchParams, RemoteDeleteBranchResult};
 pub use builtin::remote_tag::{
@@ -63,31 +68,41 @@ pub use builtin::stash::{
     StashPushResult,
 };
 pub use builtin::tag::{TagCreateParams, TagCreateResult, TagDeleteParams, TagDeleteResult};
+pub use builtin::tree::{
+    FileRestoreParams, FileRestoreResult, FileShowParams, RepoTreeParams, RepoTreeResult,
+};
 pub use builtin::{
     CommitShowParams, DEFAULT_LOG_LIMIT, DiffCommitParams, DiffParams, DiffRangeParams,
-    DiffRangeResult, DiffWithDigests, FileDiffWithDigest, JournalState, RepoLogResult,
+    DiffRangeResult, DiffResult, DiffWithDigests, FileDiffWithDigest, JournalState, RepoLogResult,
     RepoOpenParams, RepoOpenResult, RepoOptimizeResult,
 };
 pub use commands::{Access, CommandSpec, Registry};
 pub use credentials::{CredentialKind, CredentialPrompter, CredentialRequest};
 pub use git::{
-    BACKUP_PREFIX, BranchDeleted, CleanBackup, CleanOutcome, CleanRestore, CleanedFile,
-    CommitOutcome, CommitRequest, ConfigEntry, DiffSpec, DiscardLines, DiscardLinesOutcome,
-    DiscardOutcome, DiscardedFile, FetchOutcome, FetchRequest, GitBackend, GitIndex,
-    GitMaintenance, GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules,
-    GitWorktrees, HEADS_PREFIX, HeadState, LinePatch, LineSelection, LinesBackup, LinesRestore,
-    LogQuery, RefMove, RefRestore, RepoOpener, RestoreOutcome, SearchField, SearchQuery,
-    StagedVersion, WorktreeBackup, WorktreeRestore, amend_impact, apply_patch, backup_message,
-    branch_ref, branch_short, check_amend_published, check_branch_name, check_commit_state,
-    check_new_branch_name, check_no_operation, check_remote_name, check_same_clean_plan,
-    check_same_plan, clean_description, clean_plan, default_remote, discard_description,
-    discard_line_patch, discard_lines_confirm, discard_lines_description, discard_lines_target,
-    discard_plan, file_digest, line_patch, path_matches, unknown_remote, valid_ref_name,
-    versions_at_risk, versions_at_risk_hidden,
+    BACKUP_PREFIX, BackupInfo, BackupKind, BackupRef, BranchDeleted, CleanBackup, CleanOutcome,
+    CleanRestore, CleanedFile, CommitOutcome, CommitRequest, ConfigEntry, DiffOptions, DiffSpec,
+    DiffWhitespace, DiscardLines, DiscardLinesOutcome, DiscardOutcome, DiscardedFile, FetchOutcome,
+    FetchRequest, GitBackend, GitIndex, GitMaintenance, GitOperations, GitRead, GitRefs,
+    GitRemotes, GitStash, GitSubmodules, GitWorktrees, HEADS_PREFIX, HeadState, LinePatch,
+    LineSelection, LinesBackup, LinesRestore, LogQuery, RefMove, RefRestore, RepoOpener,
+    RestoreOutcome, SearchField, SearchQuery, StagedVersion, WorktreeBackup, WorktreeRestore,
+    amend_impact, apply_patch, backup_message, branch_ref, branch_short, check_amend_published,
+    check_branch_name, check_commit_state, check_new_branch_name, check_no_operation,
+    check_remote_name, check_same_clean_plan, check_same_plan, clean_description, clean_plan,
+    default_remote, discard_description, discard_line_patch, discard_lines_confirm,
+    discard_lines_description, discard_lines_target, discard_plan, file_digest, file_digest_at,
+    line_patch, path_matches, reread_discard_line_patch, reread_line_patch, unknown_remote,
+    valid_ref_name, versions_at_risk, versions_at_risk_hidden,
+};
+pub use git::{
+    BisectMark, BisectMarkRequest, BisectStart, BisectState, BisectTerms, bisect_hook_warning,
+    bisect_remaining, bisect_unreadable, check_bisect_start, check_bisecting,
+    estimate_bisect_steps,
 };
 pub use git::{
     BlameQuery, FileBlame, FileLogQuery, blame_binary, blame_is_binary, blame_missing_at,
-    blame_missing_worktree, blame_no_commits,
+    blame_missing_worktree, blame_no_commits, is_backup_ref, parse_backup_name, sort_backups,
+    stash_shaped,
 };
 /// The in-memory repo for tests (UI, MCP): not in the app binaries.
 #[cfg(any(test, feature = "test-support"))]
@@ -103,8 +118,24 @@ pub use git::{
     CommitGraphState, commit_graph_disabled, commit_graph_replaced, commit_graph_shallow,
 };
 pub use git::{
+    ConfigScope, GitConfig, IDENTITY_ENV, Identity, IdentityElsewhere, IdentityFile,
+    IdentityFileKey, IdentityKey, IdentityPair, IdentityScope, IdentityValue, PreviousAll,
+    SetIdentityParams, SetIdentityResult, identity_decided_elsewhere, identity_global_confined,
+    identity_local_without_repo, is_missing_identity,
+};
+pub use git::{
     ConflictResolution, ConflictResolved, ConflictVersions, DEFAULT_MARKER_SIZE, VersionText,
     check_conflict, check_digest, marker_size, worktree_digest,
+};
+pub use git::{
+    DEFAULT_REFLOG_LIMIT, RawReflogEntry, ReflogAction, ReflogEntry, ReflogPage, ReflogQuery,
+    check_reflog_name, reflog_action, reflog_page,
+};
+pub use git::{
+    DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,
+    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_restore_path, check_same_restore_plan, is_binary,
+    is_lfs_pointer, not_a_file, restore_confirm, restore_local_state, restore_source,
+    restore_submodule_here, sort_tree, tree_missing, tree_not_a_folder,
 };
 pub use git::{
     INDEX_NOT_RESTORED, STASH_REF, StashApplied, StashApply, StashDrop, StashDropped, StashEntry,
@@ -233,9 +264,11 @@ pub enum EngineError {
     ConfirmRequired {
         command: &'static str,
         reason: Message,
-        /// The full id (40 digits) to repeat in `"expected"` to confirm: for the force of
+        /// The value to repeat in `"expected"` to confirm: the full id (40 digits) for the force of
         /// `remote.push` (the local remote-tracking branch read now) and for `stash.drop` (the stash to
-        /// delete), which is also in the text of `reason`; `None` for the other commands.
+        /// delete), which is also in the text of `reason`; for `backup.delete` with
+        /// `older_than_days` the backups it would delete, as a JSON list of `{"ref", "id"}`;
+        /// `None` for the other commands. The error's text (MCP, CLI) repeats it.
         expected: Option<String>,
     },
     /// The commit **succeeded**, but afterwards something does not add up: HEAD moved by a
@@ -343,6 +376,21 @@ impl EngineError {
         ))
     }
 
+    /// Whether the error says that git could not create a commit (or an annotated tag, a
+    /// stash) because it has no usable `user.name` / `user.email`
+    /// ([`is_missing_identity`] on the English text of the error, which contains git's):
+    /// `config.set_identity` is the fix. The UI offers its identity settings on it.
+    pub fn is_missing_identity(&self) -> bool {
+        match self {
+            EngineError::Git { stderr, .. } => is_missing_identity(stderr),
+            EngineError::InvalidParams { .. }
+            | EngineError::NoRepo
+            | EngineError::Cancelled { .. }
+            | EngineError::ConfirmRequired { .. } => false,
+            other => is_missing_identity(&other.to_string()),
+        }
+    }
+
     /// [`EngineError::InvalidParams`] of `commit.create` for a message that git's cleanup
     /// (`commit.cleanup`, e.g. `strip` which removes comments) made empty: nothing committed.
     pub fn empty_commit_message() -> Self {
@@ -381,12 +429,33 @@ impl EngineError {
             }
             E::NothingToCommit => msg!("engine-nothing-to-commit"),
             E::ConfirmRequired {
-                command, reason, ..
+                command,
+                reason,
+                expected: None,
             } => msg!(
                 "engine-confirm-required",
                 command = *command,
                 reason = reason
             ),
+            // The text MCP and the CLI show: the value to pass back, as JSON (an id is a
+            // string, the backups of `backup.delete` a list).
+            E::ConfirmRequired {
+                command,
+                reason,
+                expected: Some(expected),
+            } => {
+                let json = if expected.starts_with('[') {
+                    expected.clone()
+                } else {
+                    format!("\"{expected}\"")
+                };
+                msg!(
+                    "engine-confirm-required-expected",
+                    command = *command,
+                    reason = reason,
+                    expected = json
+                )
+            }
             E::PostCommit {
                 commit,
                 backup,

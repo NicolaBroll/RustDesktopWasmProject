@@ -54,15 +54,27 @@ changed relative to the first parent), `diff.worktree {"path"?}` (unstaged chang
 `diff.index {"path"?}` (staged changes), `diff.commit {"id", "path"?}` (commit relative to its
 first parent) and `diff.range {"from", "to", "merge_base"?, "path"?}` (`to` relative to `from`, or
 with `merge_base: true` relative to their merge base; the result also has `from`, `to` and `base`
-as full ids). Diffs return `{"files": [...]}` with hunks and lines (in `diff.worktree` and
+as full ids). Diffs return `{"files": [...], "options"}` with hunks and lines (in `diff.worktree` and
 `diff.index` each file also has `digest`, to be passed to `index.*_lines`); `path` limits the
 result to that file (renames stay renames) and is a string, or a byte array for non-UTF-8 names.
+All four also take `"whitespace"?: "show" | "ignore_change" | "ignore_all"` (default `"show"`; `git
+diff -b` / `-w`) and `"context"?` (context lines, default 3, 0 to 100000 = whole file); `options`
+says which were used. With whitespace ignored the result has `"partial": false` and no `digest`
+(files whose changes are all whitespace are not listed): its lines cannot be staged or discarded.
 There is no size limit: for large commits it is better to request one file at a time.
 `file.blame {"path", "rev"?}` says who last changed each line of a file (`{"lines", "commits",
 "path", "rev"}`; without `rev` the worktree file, uncommitted lines have `commit: null`) and
 `file.log {"path", "rev"?, "skip"?, "limit"?, "follow"?}` lists the commits that change it, newest
 first, across renames unless `"follow": false` (`{"commits": [{"commit", "path", "old_path",
 "status"}], "has_more"}`).
+`repo.tree {"rev", "path"?}` lists one folder of a commit (the root without `path`), folders first:
+`{"rev", "path", "entries": [{"name", "path", "kind": "file" | "dir" | "symlink" | "submodule",
+"mode", "oid", "size"?}]}` (names that are not UTF-8 are byte arrays, like every path).
+`file.show {"rev", "path", "max_bytes"?}` returns a file as stored in that commit (no smudge or
+textconv filters, no Git LFS download), at most `max_bytes` (default 1 MiB, at most 16 MiB):
+`{"path", "rev", "mode", "oid", "size", "binary", "truncated", "text"?, "lossy"?,
+"lfs_pointer"?}`; `binary` means a NUL in the first 8000 bytes (git's own check) and has no `text`;
+`lossy: true` when the bytes are not UTF-8 (invalid bytes become U+FFFD in `text`).
 
 Writes (marked `[writes]` by `commands`): `index.stage {"paths"}` stages files
 (modifications, new files, deletions; for a rename the two paths) and `index.unstage {"paths"}`
@@ -75,11 +87,13 @@ return `{"status", "backup"}`: the new status, like `repo.status`, and the index
 is neither in HEAD nor in the worktree and would be lost (`git show <ref>:<path>` recovers it); if
 it fails, the index is not touched.
 
-`index.stage_lines {"path", "lines", "digest"}` and `index.unstage_lines {"path", "lines",
-"digest"}` stage or unstage only some lines of a file (index only,
+`index.stage_lines {"path", "lines", "digest", "context"?}` and `index.unstage_lines {"path", "lines",
+"digest", "context"?}` stage or unstage only some lines of a file (index only,
 never the worktree): `lines` is a non-empty list of `{"old": n}` (removed line) or
 `{"new": n}` (added line) with the line numbers from `diff.worktree` (stage) or `diff.index`
-(unstage) for `path`, and `digest` is that of the file in the same diff. If the file changed since
+(unstage) for `path`, and `digest` is that of the file in the same diff; if that diff was read with
+another `context`, pass the same `context` (the result is the same whatever the context; a diff
+read with whitespace ignored is refused, also as `"whitespace"` here). If the file changed since
 the diff was read, the command fails without writing anything (the diff must be re-read).
 Result and backup as `index.stage`. Binary files, submodules, symbolic links and conflicts can
 only be staged whole.
@@ -114,8 +128,8 @@ redo of a discard are refused even if HEAD has changed. Result: `{"files": [{"pa
 "mode", "oid"}], "backup", "stash", "status", "can_undo", "can_redo", "next_undo",
 "next_redo"}`.
 
-`worktree.discard_lines {"path", "lines", "digest", "confirm"}` discards only the chosen changed
-lines of the `diff.worktree` diff of one file (numbers and `digest` as for `index.stage_lines`): they
+`worktree.discard_lines {"path", "lines", "digest", "confirm", "context"?}` discards only the chosen changed
+lines of the `diff.worktree` diff of one file (numbers, `digest` and `context` as for `index.stage_lines`): they
 go back to the index version, the other changes stay; the index and the file mode are not touched.
 Only a modified tracked file (not deleted, renamed, `intent-to-add`, binary, link, submodule), with
 the refusals of `worktree.discard`; `StaleDiff` if the diff is no longer the one of `digest` or the
@@ -127,6 +141,16 @@ saves the exact bytes and mode in `refs/project/backup/discard-...`; `edit.undo`
 the file still has the bytes written, `edit.redo` the other way round. Result: `{"path", "mode",
 "before", "after", "backup", "warnings", "status", "can_undo", "can_redo", "next_undo", "next_redo"}`
 (`before`/`after`: blobs with the bytes before and after).
+
+`file.restore {"path", "rev", "confirm"}` writes a file as it is in commit `rev` into the working
+tree only (the index does not change: stage it afterwards), with the checkout filters
+(`.gitattributes`, `core.autocrlf`), atomically (temporary file and rename). A path missing at
+`rev`, a folder, a submodule, a path inside `.git`, an unmerged path, an operation in progress, a
+held `index.lock` and a file flagged `--assume-unchanged`/`--skip-worktree` are refused. Without `"confirm": true` the error says whether local changes will be saved. If the
+file has local changes (or git would not write its exact bytes back) or is untracked/ignored, its
+exact bytes and mode are first saved in `refs/project/backup/discard-...` (no backup, no write).
+It does not go into the journal. Result: `{"path", "rev", "mode", "oid", "local": "absent" |
+"clean" | "modified" | "untracked", "backup", "warnings", "status"}`.
 
 `worktree.clean {"paths", "confirm"}` deletes untracked files (a directory means the untracked files
 under it, as `repo.status` lists them; ignored, tracked and conflicted files stay). A path with no
@@ -355,6 +379,41 @@ deletes a stash (without `confirm` the error says what would be lost and gives t
 `expected`; `confirm` without `expected` is an error), with the backup in `refs/project/backup/stash-...`: it goes into the journal and the undo
 puts it back at the top of the list. Result: `{"stash", "backup", "warnings", "stashes"}`.
 
+`backup.list {}` lists the backups the app saved in `refs/project/backup/*`, newest first:
+`{"backups": [{"ref", "id", "kind" (from the name: `amend`, `undo`, `redo`, `index`, `discard`,
+`clean`, `ignore`, `reset`, `stash`, `pull`, `push`, `push-delete`, `prune`, `merge`,
+`merge-abort`, `cherry-pick`, `revert`, `rebase`, ..., otherwise `other`), "created" (Unix
+seconds), "subject", "held_elsewhere" (the commit is also on a branch, tag or remote branch; a
+stash or another backup does not count), "in_journal" (`edit.undo`/`edit.redo` may still need
+it), "in_operation" (a rebase or squash merge stopped on a conflict names it), "stash_like"}]}`. A backup is recovered with `branch.create {"name", "start": "<id>"}`, or,
+for the stash-like ones (discard, reset, stash), with `stash.apply {"rev": "<id>"}` (the same
+checks as a stash; `rev` only for `stash.apply`, without `index` or `expected`).
+`backup.delete {"refs": [{"ref", "id"}] | "older_than_days": n, "expected"?, "confirm": true}` deletes backups
+for good: only refs under `refs/project/backup/`, each with the id seen in `backup.list` (a ref
+changed since then is refused), all in one `git update-ref` transaction (all or nothing).
+`confirm` is always required (without it the error says how many would go and how many hold
+commits nothing else keeps); backups named by the journal or by the operation in progress are
+refused, or kept and listed in `kept` with `older_than_days`. With `older_than_days` the error
+without `confirm` lists the backups it would delete as JSON: the confirmed call passes that
+list back in `"expected"`, and nothing is deleted if the old backups are no longer exactly
+those. Only this session's journal is checked: the undo of another window or program may still
+need a backup. Result: `{"deleted": [{"ref", "id"}], "kept", "note",
+"backups"}`; the commits stay until git's own gc, so for a while the ids still work. It does
+not go into the journal.
+
+`repo.reflog {"ref"?, "skip"?, "limit"?}` (S71) reads the reflog of HEAD (default) or of a ref
+(`main`, `origin/main`, `refs/heads/main`; a branch wins over a tag with the same name; a revision
+or a name starting with `-` is refused, an unknown ref is `UnknownRev`), newest first, 200 entries
+if `limit` is missing: `{"ref" (full name), "entries": [{"selector" (`HEAD@{3}`), "index", "id",
+"previous" (the id before: from the next older entry, `null` for the oldest), "date" (when the ref
+moved, Unix seconds), "action" (`commit`, `amend`, `merge`, `checkout`, `reset`, `rebase`, `pull`,
+`cherry-pick`, `revert`, `branch`, `clone`, `fetch`, `push`, `stash`, `undo`, `redo`, `other`),
+"message" (git's reflog message), "subject" (the commit's), "on_a_ref" (the commit is on a branch,
+tag or remote branch; HEAD, the stash and the backups do not count)}], "has_more"}`. A ref without a
+reflog (a tag, an unborn HEAD) gives no entries. It finds commits lost outside the app (a reset
+from the terminal); they are recovered with `branch.create {"name", "start": "<id>"}`,
+`commit.checkout {"rev": "<id>"}` or `branch.reset {"target": "<id>", "mode"}`.
+
 `merge.start {"rev", "no_ff"?, "ff_only"?, "squash"?, "message"?}` merges `rev` (local or remote branch,
 tag, id) into the active branch: fast-forward if possible (`no_ff`: always a merge commit;
 `ff_only`: fast-forward only), otherwise a merge commit with `message` or git's message
@@ -416,6 +475,23 @@ stages it like `index.stage`; refused with `StaleDiff` if the file is no longer 
 `digest` read. It first saves the worktree bytes in `refs/project/backup/conflict-...` (`git show
 <ref>:<path>`). Result: `{"status", "backup", "index_backup"}`. It does not go into the journal.
 
+`bisect.start {"bad"?: rev (HEAD), "good": [rev, ...]}` (S70) starts a bisect and checks out the
+first commit to test (HEAD detached); `bisect.mark {"mark": "good" | "bad" | "skip", "rev"?}` marks
+the commit to test (or `rev`) and checks out the next; `bisect.reset {}` goes back to the branch or
+commit the bisect started from. `bisect.status {}` (read-only) gives `null` or `{"terms", "good",
+"bad", "skipped", "current", "remaining", "steps", "first_bad", "first_bad_among", "start",
+"no_checkout", "first_parent", "paths"}` (`remaining`/`steps` as git prints them, "N revisions
+left (roughly K steps)"); `start` and `mark` return it in `bisect`, with `status`. Git keeps the
+bisect (a bisect started from the terminal, also with its own terms, is read and continued), but
+every checkout is the app's safe one: a step that would overwrite local changes is refused as for
+`commit.checkout` (`CheckoutConflict`) and the mark is taken back; `stash.push` is allowed during a
+bisect, so the step can be retried after it. `start` is refused during any operation in progress;
+`reset` is refused (the bisect goes on) if the start cannot be checked out (also a start branch
+whose name is not UTF-8). Commits made during the bisect are saved in `refs/project/backup/` when
+HEAD leaves them or a new bad mark replaces them (`backups` in the result). No journal entries;
+undo, redo and the other writes stay refused during the bisect. Details in
+[impl-docs/git/bisect.md](impl-docs/git/bisect.md).
+
 `edit.undo {}` undoes the last operation in the journal (currently `commit.create`, also with `amend`,
 `branch.*`, `worktree.discard`, `worktree.discard_lines`, `worktree.ignore`, `worktree.clean`, `remote.pull`, `remote.add`, `remote.remove`, `remote.set_url`, `remote.rename`, `stash.push`,
 `stash.drop` and the concluded merge, `merge.start` and `merge.continue`) and `edit.redo {}` redoes it; `edit.history {}` (read-only) lists the journal. The undo
@@ -441,6 +517,26 @@ repository of `--root` (default: current directory), if there is one. All paths 
 `--root`, including the repository search (git does not climb above the root); a repository is
 opened only with `open_repo`: the commands with `outside_repo: true` (`repo.open`, `repo.clone`,
 `repo.init`) are refused by `execute_command`.
+
+### Git identity
+
+`config.identity {}` reads `user.name` and `user.email` as git uses them: `{"name": {"value",
+"scope"}, "email": {...}, "local": {"name", "email"}, "global": {"name", "email"}, "env"}`, with
+`scope` one of `local`, `global`, `system`, `other` (or null when the key is not set) and `env`
+the environment variables that override the configuration (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`;
+`EMAIL` when no email is configured). `config.set_identity {"scope": "local" | "global", "name"?,
+"email"?}` (writes) sets them for the open repository or for all the user's repositories (the
+global file, never the system one); an empty string removes a key, a key not given is not
+touched, values that cannot be an identity (line breaks, `<`, `>`, only punctuation) are refused.
+The result is the identity re-read plus `"previous"` (the values the written file itself held
+before; `"previous_all"` lists them all when a written key had several) and `"changed"` (false
+when nothing had to be written). Only that one file is written: a key whose value git reads from
+another file (an `include`, an `includeIf` that applies to the open repository) is refused before
+writing, with the name of that file. Both work without `--repo` (then `local` is empty, only
+`"scope": "global"` can be written, and the repository around the current directory does not
+count). Not in the journal: `edit.undo` does not change the identity; the previous values are in
+the result. Over MCP only `"scope": "local"` is available, and `execute_command` takes `params`
+only as a JSON object. Details: [impl-docs/git/config.md](impl-docs/git/config.md).
 
 ## Quality
 

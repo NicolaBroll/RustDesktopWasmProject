@@ -1,4 +1,5 @@
 use super::*;
+use crate::graph::BisectBadge;
 use crate::settings::DateFormat;
 use crate::{branch, compare, merge, rebase, search};
 
@@ -217,6 +218,15 @@ impl CommitMenu<'_> {
             ui.ctx().copy_text(id.to_string());
             ui.close();
         }
+        if ui
+            .button(tr!("tree-browse"))
+            .on_hover_text(tr!("tree-browse-hint", id = id.short()))
+            .clicked()
+        {
+            actions.push(Action::Select(index));
+            actions.push(Action::Tree(crate::tree::Action::Browse(id)));
+            ui.close();
+        }
         ui.separator();
         let button = ui
             .add_enabled(self.can_write, egui::Button::new(tr!("commit-new-branch")))
@@ -272,6 +282,7 @@ impl CommitMenu<'_> {
             actions,
         );
         reset_item(ui, self.repo, commit, &what, self.can_write, actions);
+        bisect_items(ui, self.repo, id, &what, self.can_write, actions);
     }
 }
 
@@ -697,7 +708,7 @@ pub(super) struct RowStyle {
 }
 
 /// Seconds since the epoch now (0 if the clock is before it).
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -863,6 +874,30 @@ pub(super) fn ref_labels(
                 egui::Stroke::new(1.0, style.weak),
                 style.weak,
             ),
+            // The bisect's marks: good green, bad red, skipped like a stash, the commit to test
+            // outlined in the warning colour of the operation panel.
+            LabelKind::Bisect(badge) => {
+                let visuals = &painter.ctx().global_style().visuals;
+                match badge {
+                    BisectBadge::Good => (theme::bisect_good(), egui::Stroke::NONE, on_badge),
+                    BisectBadge::Bad => (theme::bisect_bad(), egui::Stroke::NONE, on_badge),
+                    BisectBadge::FirstBad => (
+                        theme::bisect_bad(),
+                        egui::Stroke::new(1.5, style.text),
+                        on_badge,
+                    ),
+                    BisectBadge::Skip => (
+                        Color32::TRANSPARENT,
+                        egui::Stroke::new(1.0, style.weak),
+                        style.weak,
+                    ),
+                    BisectBadge::Current => (
+                        Color32::TRANSPARENT,
+                        egui::Stroke::new(1.5, visuals.warn_fg_color),
+                        visuals.warn_fg_color,
+                    ),
+                }
+            }
         }
     };
     let galleys: Vec<_> = labels

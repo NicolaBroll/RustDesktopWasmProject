@@ -5,10 +5,13 @@
 //! `MemoryBackend` (here, for tests: feature `test-support`) and `CliBackend` (in `project-git`).
 
 mod backup;
+mod backups;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
 mod commit;
+mod config;
 mod conflict;
 mod discard;
 mod discard_lines;
@@ -26,6 +29,7 @@ mod pick;
 mod pull;
 mod push;
 mod rebase;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod remote_edit;
@@ -37,6 +41,7 @@ mod search;
 mod stash;
 mod submodule;
 mod tag;
+mod tree;
 mod worktree;
 
 #[cfg(test)]
@@ -47,6 +52,14 @@ mod memory_tests;
 pub use backup::{
     BACKUP_PREFIX, StagedVersion, backup_message, path_matches, versions_at_risk,
     versions_at_risk_hidden,
+};
+pub use backups::{
+    BackupInfo, BackupKind, BackupRef, is_backup_ref, parse_backup_name, sort_backups, stash_shaped,
+};
+pub use bisect::{
+    BisectMark, BisectMarkRequest, BisectStart, BisectState, BisectTerms, bisect_hook_warning,
+    bisect_remaining, bisect_unreadable, check_bisect_start, check_bisecting,
+    estimate_bisect_steps,
 };
 pub use branch::{
     BranchDeleted, ConfigEntry, HEADS_PREFIX, TrackingBranch, UpstreamChange, branch_ref,
@@ -66,6 +79,12 @@ pub use commit::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use commit::{cleanup_message, split_message};
+pub use config::{
+    ConfigScope, IDENTITY_ENV, Identity, IdentityElsewhere, IdentityFile, IdentityFileKey,
+    IdentityKey, IdentityPair, IdentityScope, IdentityValue, PreviousAll, SetIdentityParams,
+    SetIdentityResult, identity_decided_elsewhere, identity_global_confined,
+    identity_local_without_repo, is_missing_identity,
+};
 pub use conflict::{
     ConflictResolution, ConflictResolved, ConflictVersions, DEFAULT_MARKER_SIZE, VersionText,
     check_conflict, check_digest, marker_size, worktree_digest,
@@ -89,7 +108,10 @@ pub use ignore::{
     ignore_description, ignore_tracked_warning,
 };
 pub use lfs::{LFS_FILTER, LfsState};
-pub use lines::{LinePatch, LineSelection, apply_patch, file_digest, line_patch};
+pub use lines::{
+    LinePatch, LineSelection, apply_patch, file_digest, file_digest_at, line_patch,
+    reread_discard_line_patch, reread_line_patch,
+};
 pub use maintenance::{
     CommitGraphState, commit_graph_disabled, commit_graph_replaced, commit_graph_shallow,
 };
@@ -121,6 +143,10 @@ pub use rebase::{
     check_rebase_state, check_rebasing, explicit_squash_messages, plan_error, rebase_range,
     rewritten_commits,
 };
+pub use reflog::{
+    DEFAULT_REFLOG_LIMIT, RawReflogEntry, ReflogAction, ReflogEntry, ReflogPage, ReflogQuery,
+    check_reflog_name, reflog_action, reflog_page,
+};
 pub use remote::{FetchOutcome, FetchRequest, check_remote_name, default_remote, unknown_remote};
 pub use remote_admin::{
     REMOTES_PREFIX, RemoteRef, RemoteSnapshot, RemoteStillListed, check_new_remote_name,
@@ -148,6 +174,12 @@ pub use submodule::{
     plan_update, refusal_message, submodule_state, update_refusal,
 };
 pub use tag::{TAGS_PREFIX, check_new_tag_name, check_tag_name, tag_ref};
+pub use tree::{
+    DEFAULT_SHOW_BYTES, FileContent, FileRestoreOutcome, FileRestorePlan, LocalState,
+    MAX_SHOW_BYTES, TreeEntry, TreeKind, check_restore_path, check_same_restore_plan, is_binary,
+    is_lfs_pointer, not_a_file, restore_confirm, restore_local_state, restore_source,
+    restore_submodule_here, sort_tree, tree_missing, tree_not_a_folder,
+};
 pub use worktree::{
     WORKTREE_BACKUP_KIND, WorktreeAdd, WorktreeAdded, WorktreeContents, WorktreeInfo,
     WorktreeRemove, WorktreeRemoved, WorktreeTarget, branch_in_worktree, check_worktree_path,
@@ -215,7 +247,20 @@ pub trait GitRead {
     /// large commits it is better to ask for one file at a time (the list comes from
     /// [`GitRead::show_commit`]). For [`DiffSpec::Commit`] a `rev` that does not resolve to
     /// a commit gives [`EngineError::UnknownRev`].
-    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError>;
+    ///
+    /// It is [`GitRead::diff_with`] with the default [`DiffOptions`] (whitespace shown, three
+    /// context lines): the diff every caller that does not let the user choose reads.
+    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError> {
+        self.diff_with(spec, DiffOptions::default())
+    }
+
+    /// [`GitRead::diff`] with the user's [`DiffOptions`] (S66): whitespace ignored (`git diff -b`
+    /// / `-w`) and the number of context lines (`--unified=<n>`). With whitespace ignored a file
+    /// whose changes are all hidden is not in the result (as in `git diff -w`), unless something
+    /// else changed (mode, rename): then it is there without hunks; context lines carry the text
+    /// of the new side. Such a diff describes what the user reads, not the change: it must never
+    /// feed a line patch (see [`reread_line_patch`]).
+    fn diff_with(&self, spec: &DiffSpec, options: DiffOptions) -> Result<Diff, EngineError>;
 
     /// Who last changed each line of `query.path` (`file.blame`): at commit `query.rev`, or in
     /// the worktree (lines not yet committed have no commit). Slow on long histories: `job`
@@ -275,6 +320,41 @@ pub trait GitRead {
 
     /// Whether the repo uses LFS and git-lfs is installed (`repo.lfs_status`). A read.
     fn lfs_state(&self) -> Result<LfsState, EngineError>;
+
+    /// The backup refs under [`BACKUP_PREFIX`] (`backup.list`), newest first
+    /// ([`sort_backups`]), with `in_journal` false (the command fills it in). Symbolic refs are
+    /// left out (the app never writes one, and `backup.delete` could not remove it safely).
+    /// A read: no lock.
+    fn backups(&self) -> Result<Vec<BackupInfo>, EngineError>;
+
+    /// The page `query.skip..query.skip + query.limit` of the reflog of the first of
+    /// [`ReflogQuery::candidates`] that exists (`repo.reflog`, S71), newest first, built with
+    /// [`reflog_page`]: `HEAD` always exists (unborn: empty). A ref without a reflog → no
+    /// entries; no candidate exists → [`EngineError::UnknownRev`] with `query.name`. A read:
+    /// no lock.
+    fn reflog(&self, query: &ReflogQuery) -> Result<ReflogPage, EngineError>;
+
+    /// The backup refs named by the operation in progress in **any** worktree of the repository
+    /// (`backup.list`'s `in_operation`): the `backup` of the [`RebaseRecord`] and of the
+    /// [`SquashRecord`] of every git dir (the common one and `<common>/worktrees/*`), because
+    /// `refs/project/backup/` is shared by all worktrees. A record present but unreadable or
+    /// not valid is an error (the caller then deletes nothing), never "no operation". A stale
+    /// record still counts: it only keeps a backup. A read: no lock.
+    fn operation_backups(&self) -> Result<std::collections::BTreeSet<String>, EngineError>;
+
+    /// The entry of `path` in the tree of commit `rev` (`git ls-tree --long`, not recursive:
+    /// a folder is one entry), `None` if there is nothing there. A read (`repo.tree`,
+    /// `file.show`, `file.restore`).
+    fn tree_entry(&self, rev: &Oid, path: &RepoPath) -> Result<Option<TreeEntry>, EngineError>;
+
+    /// The entries of the folder `path` (the root if `None`) in the tree of commit `rev`, one
+    /// level, in any order (the command sorts them with [`sort_tree`]). The caller has checked
+    /// with [`GitRead::tree_entry`] that `path` is a folder there. A read (`repo.tree`).
+    fn tree(&self, rev: &Oid, path: Option<&RepoPath>) -> Result<Vec<TreeEntry>, EngineError>;
+
+    /// The first `max_bytes` bytes of blob `oid` (all of it if smaller), as stored: no smudge
+    /// filter, no textconv, no Git LFS download. A read (`file.show`).
+    fn blob_head(&self, oid: &Oid, max_bytes: u64) -> Result<Vec<u8>, EngineError>;
 }
 
 /// Index and worktree: stage, unstage, commit, discard and their restores. Part of
@@ -465,6 +545,24 @@ pub trait GitIndex {
     /// bytes ([`IgnoreRestore::blobs`]), otherwise [`EngineError::UndoConflict`] and nothing
     /// changes.
     fn restore_ignore(&mut self, request: &IgnoreRestore) -> Result<RestoreOutcome, EngineError>;
+
+    /// What `file.restore` of `path` from commit `rev` would do now: the file at `rev`
+    /// ([`restore_source`]: inside `.git`, missing, a folder or a submodule are refused) and the
+    /// [`LocalState`] of the worktree ([`restore_local_state`]: operation in progress, unmerged
+    /// path, submodule at the path are refused; `CliBackend` also refuses a path flagged
+    /// `--assume-unchanged`/`--skip-worktree` and anything that is not a real folder on the
+    /// way). Reads only.
+    fn restore_file_plan(&self, path: &RepoPath, rev: &Oid)
+    -> Result<FileRestorePlan, EngineError>;
+
+    /// Writes the file of `plan` as it is at `plan.rev` in the **worktree only** (`file.restore`,
+    /// checkout filters applied, atomically: never deleted first; the index is not touched). The plan is computed again first:
+    /// if it differs from `plan` (the confirmed one), [`EngineError::NotAllowed`] and nothing
+    /// changes. If [`LocalState::needs_backup`], the exact bytes and mode on disk are saved
+    /// first in a commit held by a new ref `refs/project/backup/discard-...`; if that fails, or
+    /// the file changes while it is saved, nothing is written. A failure after the backup names
+    /// it.
+    fn restore_file(&mut self, plan: &FileRestorePlan) -> Result<FileRestoreOutcome, EngineError>;
 }
 
 /// Refs and journal: branches, tags, checkout, reset, and the ref restores of undo/redo. Part
@@ -617,6 +715,15 @@ pub trait GitRefs {
     /// error after the ref move names the backups. With `request.strict` (undo/redo) nothing may
     /// need an index or worktree backup ([`strict_conflicts`]).
     fn reset(&mut self, request: &ResetRequest) -> Result<ResetOutcome, EngineError>;
+
+    /// Deletes the backup refs `refs` (`backup.delete`), each **only if it still points to its
+    /// expected id**, all together or none: the `CliBackend` with one `git update-ref -z
+    /// --stdin` transaction (`start`, `option no-deref` + `delete <ref> <old>` per ref,
+    /// `commit`). Every name must satisfy [`is_backup_ref`] (otherwise
+    /// [`EngineError::NotAllowed`] and nothing changes). A ref that moved or disappeared makes
+    /// the whole transaction fail: [`EngineError::NotAllowed`] naming it, nothing deleted.
+    /// The objects stay until git's own gc.
+    fn delete_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError>;
 }
 
 /// Remotes: fetch, pull, push, remote branches and tags, remote configuration. Part of
@@ -916,6 +1023,36 @@ pub trait GitOperations {
     /// in progress → [`EngineError::NotAllowed`]. The command asks for confirmation.
     fn rebase_abort(&mut self) -> Result<MergeAborted, EngineError>;
 
+    // --- Bisect (S70, `impl-docs/git/bisect.md`). The command resolves the revisions and
+    // checks the state ([`check_bisect_start`], [`check_bisecting`]); the backend rechecks.
+    // Every checkout is the safe one of [`GitRefs::checkout`] (never forced): refused with
+    // [`EngineError::CheckoutConflict`], it leaves the bisect as it was before the command.
+
+    /// The bisect in progress (`bisect.status`), `None` without one. A read.
+    fn bisect_state(&self) -> Result<Option<BisectState>, EngineError>;
+
+    /// Starts a bisect between `request.bad` and `request.good` (`bisect.start`) and checks
+    /// out the first commit to test (HEAD detached there; not moved if it is that commit).
+    /// Refused during any operation in progress. If the checkout is refused, or git fails,
+    /// no bisect is left.
+    fn bisect_start(&mut self, request: &BisectStart) -> Result<RestoreOutcome, EngineError>;
+
+    /// Marks `request.commit` good, bad or skipped with the bisect's own terms
+    /// (`bisect.mark`) and checks out the next commit to test (none once the first bad commit
+    /// is found or only skipped commits are left). If the checkout is refused, or git fails,
+    /// the mark is taken back: the bisect is as before the command.
+    fn bisect_mark(&mut self, request: &BisectMarkRequest) -> Result<RestoreOutcome, EngineError>;
+
+    /// Finishes an interrupted step ([`BisectState::interrupted`]): checks out
+    /// [`BisectState::current`] with the safe checkout, marks nothing. Nothing to do without
+    /// an interrupted step. If the checkout is refused the bisect is as before the command.
+    fn bisect_resume(&mut self) -> Result<RestoreOutcome, EngineError>;
+
+    /// Ends the bisect (`bisect.reset`): HEAD goes back to [`BisectState::start`] with the
+    /// safe checkout, then the bisect state is removed. Refused (nothing changed, the bisect
+    /// goes on) if the checkout is refused or the starting branch no longer exists.
+    fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError>;
+
     // --- Conflict editor (S30, `impl-docs/git/conflicts.md`).
 
     /// The versions of the conflicted file `path` for `conflict.show`: stages 1/2/3 of the index
@@ -949,6 +1086,33 @@ pub trait GitMaintenance {
     /// on the Linux kernel): progress goes to `job`, a cancelled `job` stops git
     /// ([`EngineError::Cancelled`]).
     fn write_commit_graph(&mut self, job: &JobContext) -> Result<(), EngineError>;
+}
+
+/// The user's configuration: the identity (`impl-docs/git/config.md`). Part of [`GitBackend`].
+pub trait GitConfig {
+    /// `config.identity` for this repo: `user.name` and `user.email` as git reads them here
+    /// (all scopes, `include`s followed, the last value wins), the values of the local and of
+    /// the global scope, and the environment variables that take part ([`Identity`]). A read:
+    /// no lock, nothing written.
+    fn identity(&self) -> Result<Identity, EngineError>;
+
+    /// The file `config.set_identity` would write for `scope`, read **from this repo**: the
+    /// values the file itself holds (no `include`s: [`IdentityFileKey::values`]) and, per key,
+    /// the other file that decides what git reads in that scope here, if any
+    /// ([`IdentityFileKey::elsewhere`]; for the global scope a conditional `includeIf` that
+    /// applies to this repo counts). A read: no lock, nothing written.
+    fn identity_file(&self, scope: IdentityScope) -> Result<IdentityFile, EngineError>;
+
+    /// Writes one key of the identity in the repo's own configuration (`git config --local`):
+    /// `Some(value)` sets it (replacing every value the file has for the key), `None` removes
+    /// it (not there: not an error). The value is already checked
+    /// ([`SetIdentityParams::check`]). No ref, index or worktree changes; the caller re-reads
+    /// with [`GitConfig::identity`] and checks the result.
+    fn set_local_identity(
+        &mut self,
+        key: IdentityKey,
+        value: Option<&str>,
+    ) -> Result<(), EngineError>;
 }
 
 /// Submodules (`impl-docs/git/submodules.md`). Part of [`GitBackend`].
@@ -989,7 +1153,7 @@ pub trait GitWorktrees {
 }
 
 /// An open repository: the union of the traits by area ([`GitRead`], [`GitIndex`], [`GitRefs`],
-/// [`GitRemotes`], [`GitStash`], [`GitOperations`], [`GitMaintenance`], [`GitSubmodules`], [`GitWorktrees`]). Every type that
+/// [`GitRemotes`], [`GitStash`], [`GitOperations`], [`GitMaintenance`], [`GitConfig`], [`GitSubmodules`], [`GitWorktrees`]). Every type that
 /// implements all of them is a `GitBackend` (blanket impl); `Session` and the commands hold a
 /// `Box<dyn GitBackend>`. A caller with a concrete backend (`MemoryBackend`, `CliBackend`)
 /// imports the traits of the methods it calls.
@@ -1003,6 +1167,7 @@ pub trait GitBackend:
     + GitStash
     + GitOperations
     + GitMaintenance
+    + GitConfig
     + GitSubmodules
     + GitWorktrees
     + Send
@@ -1017,6 +1182,7 @@ impl<T> GitBackend for T where
         + GitStash
         + GitOperations
         + GitMaintenance
+        + GitConfig
         + GitSubmodules
         + GitWorktrees
         + Send
@@ -1045,6 +1211,72 @@ pub enum DiffSpec {
         to: Oid,
         path: Option<RepoPath>,
     },
+}
+
+/// How whitespace differences are treated in [`GitRead::diff_with`] (`"whitespace"` of the
+/// `diff.*` commands).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffWhitespace {
+    /// Every byte counts: the real change, the only diff line patches can be built from.
+    #[default]
+    Show,
+    /// `git diff -b` (`--ignore-space-change`): whitespace at the end of a line is ignored and
+    /// any other run of whitespace equals any other run; whitespace added where there was none
+    /// (or removed altogether) still shows.
+    IgnoreChange,
+    /// `git diff -w` (`--ignore-all-space`): whitespace is ignored altogether.
+    IgnoreAll,
+}
+
+impl DiffWhitespace {
+    /// The `git diff` option, `None` for [`DiffWhitespace::Show`].
+    pub fn git_arg(self) -> Option<&'static str> {
+        match self {
+            DiffWhitespace::Show => None,
+            DiffWhitespace::IgnoreChange => Some("--ignore-space-change"),
+            DiffWhitespace::IgnoreAll => Some("--ignore-all-space"),
+        }
+    }
+}
+
+/// The options of a displayed diff ([`GitRead::diff_with`]): parameters `"whitespace"` and
+/// `"context"` of `diff.worktree`, `diff.index`, `diff.commit` and `diff.range`, and the
+/// `"options"` field of their results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct DiffOptions {
+    /// Whitespace differences shown or ignored.
+    pub whitespace: DiffWhitespace,
+    /// Context lines around each change (`--unified=<n>`): `0..=`[`DiffOptions::MAX_CONTEXT`].
+    pub context: u32,
+}
+
+impl DiffOptions {
+    /// The context of a diff when nobody asks for another: git's default, fixed whatever
+    /// `diff.context` says.
+    pub const DEFAULT_CONTEXT: u32 = 3;
+    /// The largest context accepted: in practice the whole file (the UI's "whole file").
+    pub const MAX_CONTEXT: u32 = 100_000;
+
+    /// Whitespace shown and `context` lines of context.
+    pub fn with_context(context: u32) -> Self {
+        DiffOptions {
+            whitespace: DiffWhitespace::Show,
+            context,
+        }
+    }
+
+    /// True if lines can be staged, unstaged or discarded from a diff read with these options:
+    /// only with whitespace shown (otherwise the diff does not describe the real change).
+    pub fn partial(&self) -> bool {
+        self.whitespace == DiffWhitespace::Show
+    }
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        DiffOptions::with_context(DiffOptions::DEFAULT_CONTEXT)
+    }
 }
 
 impl DiffSpec {
@@ -1080,6 +1312,25 @@ pub trait RepoOpener: Send + Sync {
     /// `repo.init`: a new empty repository in `request.path`, with the same destination rules
     /// as [`RepoOpener::clone_repo`]. The caller then opens it with [`RepoOpener::open`].
     fn init_repo(&self, request: &InitRequest) -> Result<(), EngineError>;
+
+    /// `config.identity` without an open repo (`impl-docs/git/config.md`): `user.name` and
+    /// `user.email` as git reads them outside any repository (global and system files; the
+    /// call is detached from the repo the process happens to be started in: neither its
+    /// configuration nor an `includeIf "gitdir:"` that matches it counts), so
+    /// [`Identity::local`] is empty. A read.
+    fn identity(&self) -> Result<Identity, EngineError>;
+
+    /// [`GitConfig::identity_file`] of the global scope without an open repo: the user's
+    /// global file as git reads it outside any repository.
+    fn global_identity_file(&self) -> Result<IdentityFile, EngineError>;
+
+    /// Writes one key of the identity in the user's global configuration (`git config
+    /// --global`; never the system file, never a file given by path): `Some(value)` sets it
+    /// (replacing every value the file has for the key), `None` removes it (not there: not an
+    /// error). The value is already checked ([`SetIdentityParams::check`]). Works with or
+    /// without an open repo, like [`RepoOpener::clone_repo`].
+    fn set_global_identity(&self, key: IdentityKey, value: Option<&str>)
+    -> Result<(), EngineError>;
 }
 
 /// A page of the log: parameters of `repo.log` (§4), `{"skip"?, "limit"?, "rev"?, "all"?,

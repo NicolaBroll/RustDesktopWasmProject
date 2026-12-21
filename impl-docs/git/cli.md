@@ -23,6 +23,11 @@ cargo run -p project-cli -- --repo . run --cmd 'repo.open={"path":"."}' --cmd re
 cargo run -p project-cli -- --repo . run --cmd 'repo.lfs_paths={"paths":["big.bin","README.md"]}' --cmd repo.lfs_status
 cargo run -p project-cli -- --repo . run --cmd 'commit.show={"id":"HEAD"}'
 cargo run -p project-cli -- --repo . run --cmd diff.worktree --cmd 'diff.commit={"id":"HEAD","path":"README.md"}'
+# diff options: whitespace ignored ("ignore_change" = git diff -b, "ignore_all" = -w) and context
+# lines (0..=100000, 100000 = whole file); the result says them back in "options", and with
+# whitespace ignored has "partial":false and no "digest"
+cargo run -p project-cli -- --repo . run --cmd 'diff.worktree={"path":"README.md","whitespace":"ignore_all"}' --cmd 'diff.index={"context":10}'
+cargo run -p project-cli -- --repo . run --cmd 'diff.commit={"id":"HEAD","whitespace":"ignore_change","context":0}' --cmd 'diff.range={"from":"HEAD~5","to":"HEAD","context":100000}'
 # compare two revisions: directly, or what `dev` brings since it left `master` (with "base")
 cargo run -p project-cli -- --repo . run --cmd 'diff.range={"from":"HEAD~5","to":"HEAD"}'
 cargo run -p project-cli -- --repo . run --cmd 'diff.range={"from":"master","to":"dev","merge_base":true,"path":"README.md"}'
@@ -30,10 +35,16 @@ cargo run -p project-cli -- --repo . run --cmd 'diff.range={"from":"master","to"
 # file across renames ("follow":false: only under this name), paginated like repo.log
 cargo run -p project-cli -- --repo . run --cmd 'file.blame={"path":"README.md"}' --cmd 'file.blame={"path":"README.md","rev":"HEAD~3"}'
 cargo run -p project-cli -- --repo . run --cmd 'file.log={"path":"README.md","limit":5}' --cmd 'file.log={"path":"README.md","skip":5,"limit":5,"follow":false}'
+# the files of a commit, one folder per call (folders first), and one file as stored there (1 MiB by default)
+cargo run -p project-cli -- --repo . run --cmd 'repo.tree={"rev":"HEAD~3"}' --cmd 'repo.tree={"rev":"HEAD~3","path":"crates/engine"}'
+cargo run -p project-cli -- --repo . run --cmd 'file.show={"rev":"HEAD~3","path":"README.md","max_bytes":4096}'
 # they write to the repo's index (marked `[writes]` in `commands`, `writes` in MCP)
 cargo run -p project-cli -- --repo . run --cmd 'index.stage={"paths":["README.md"]}' --cmd 'index.unstage={"paths":["README.md"]}'
 # lines: numbers and `digest` come from the file's diff, then
 cargo run -p project-cli -- --repo . run --cmd 'index.stage_lines={"path":"README.md","lines":[{"new":3}],"digest":"<from diff.worktree>"}'
+# lines chosen on a diff read with another context: the same "context" (the digest is the one of that
+# diff); a diff with whitespace ignored has no digest and its lines cannot be staged or discarded
+cargo run -p project-cli -- --repo . run --cmd 'index.unstage_lines={"path":"README.md","lines":[{"new":3}],"digest":"<from diff.index with context 10>","context":10}'
 # commit of what is staged; amending an already published commit also needs "confirm":true
 cargo run -p project-cli -- --repo . run --cmd 'commit.create={"message":"Title\n\nBody"}'
 cargo run -p project-cli -- --repo . run --cmd 'commit.create={"message":"Fixed title","amend":true}'
@@ -42,6 +53,10 @@ cargo run -p project-cli -- --repo . run --cmd 'worktree.discard={"paths":["READ
 # discards only some unstaged lines (numbers and digest from diff.worktree); without "confirm" the error
 # says how many lines would be lost; the file's bytes go to refs/project/backup/discard-..., edit.undo puts them back
 cargo run -p project-cli -- --repo . run --cmd 'worktree.discard_lines={"path":"README.md","lines":[{"new":3},{"old":4}],"digest":"<from diff.worktree>","confirm":true}' --cmd edit.undo
+# writes a file as it was at a commit, worktree only (not in the journal): without "confirm" the error says
+# whether local changes will be saved; with local changes (or untracked) the bytes go to refs/project/backup/discard-...
+cargo run -p project-cli -- --repo . run --cmd 'file.restore={"path":"README.md","rev":"HEAD~3"}'
+cargo run -p project-cli -- --repo . run --cmd 'file.restore={"path":"README.md","rev":"HEAD~3","confirm":true}'
 # deletes untracked files (a folder = the untracked files under it): without "confirm" the error lists
 # them with their total size; the exact bytes go to refs/project/backup/clean-..., edit.undo recreates them
 cargo run -p project-cli -- --repo . run --cmd 'worktree.clean={"paths":["notes.txt","build"]}'
@@ -75,6 +90,18 @@ cargo run -p project-cli -- --repo . run --cmd 'branch.reset={"target":"HEAD~1",
 cargo run -p project-cli -- run --cmd 'repo.clone={"url":"https://github.com/rust-lang/log.git","path":"target/log"}' --cmd 'repo.log={"limit":3}'
 cargo run -p project-cli -- run --cmd 'repo.clone={"url":"file:///path/to/repo","path":"target/shallow","branch":"main","depth":1}'
 cargo run -p project-cli -- run --cmd 'repo.init={"path":"target/new-repo","branch":"main"}' --cmd repo.status
+# git identity (user.name / user.email): where the values come from (local, global, system, other)
+# and the environment variables that override them; no --repo needed for the global file
+cargo run -p project-cli -- run --cmd config.identity
+cargo run -p project-cli -- --repo . run --cmd config.identity
+# set it for all the user's repositories (writes ~/.gitconfig: never the system file) or only for
+# this one; "" removes a key, a key not given is not touched; the result has the values the file
+# held before ("previous", and "previous_all" if a key had several) and "changed": false when
+# nothing had to be written; a key that an included file decides is refused, naming that file;
+# not undone by edit.undo
+cargo run -p project-cli -- run --cmd 'config.set_identity={"scope":"global","name":"Ada Lovelace","email":"ada@example.com"}'
+cargo run -p project-cli -- --repo . run --cmd 'config.set_identity={"scope":"local","email":"ada@work.example"}'
+cargo run -p project-cli -- --repo . run --cmd 'config.set_identity={"scope":"local","email":""}' --cmd config.identity
 # clone with its submodules, then list them
 cargo run -p project-cli -- run --cmd 'repo.clone={"url":"https://github.com/me/app.git","path":"target/app","submodules":true}' --cmd submodule.list
 # submodules: state, update (the recorded commit; refused per submodule with local changes, untracked
@@ -120,6 +147,35 @@ cargo run -p project-cli -- --repo . run --cmd 'remote.rename={"name":"origin","
 cargo run -p project-cli -- --repo . run --cmd 'stash.push={"message":"work in progress","include_untracked":true}' --cmd stash.list --cmd edit.undo
 cargo run -p project-cli -- --repo . run --cmd 'stash.pop={"index":0,"expected":"<id from stash.list>","restore_index":true}'
 cargo run -p project-cli -- --repo . run --cmd 'stash.drop={"index":0,"confirm":true,"expected":"<id from the confirmation>"}' --cmd edit.undo
+# backups saved by the app (refs/project/backup/*): kind, date, subject, already on a branch, named by the journal
+cargo run -p project-cli -- --repo . run --cmd backup.list
+# recover one: a branch at its id, or a stash-like one ("stash_like": discard, reset, stash) applied like a stash
+cargo run -p project-cli -- --repo . run --cmd 'branch.create={"name":"recovered","start":"<id from backup.list>"}'
+cargo run -p project-cli -- --repo . run --cmd 'stash.apply={"rev":"<id of a stash-like backup>"}'
+# delete for good: always "confirm":true (without it the error says what would be lost); each ref with the id
+# seen in the list (a ref changed since then is refused); backups the journal or the operation in progress
+# (stopped rebase / squash merge) names are refused / kept. By age, the error without confirm ends with
+# "expected": [...]: pass that list back with confirm (a different set of old backups now -> refused)
+cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"refs":[{"ref":"refs/project/backup/amend-1712345678-000000001","id":"<id from backup.list>"}],"confirm":true}'
+cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30}'
+cargo run -p project-cli -- --repo . run --cmd 'backup.delete={"older_than_days":30,"confirm":true,"expected":[{"ref":"refs/project/backup/amend-1600000000-000000000","id":"<id>"}]}'
+# reflog (S71): where HEAD or a ref pointed, when and why, newest first, 200 per page ("has_more");
+# "on_a_ref": false marks commits no branch, tag or remote branch holds (lost outside the app)
+cargo run -p project-cli -- --repo . run --cmd repo.reflog --cmd 'repo.reflog={"ref":"main","skip":200,"limit":50}'
+cargo run -p project-cli -- --repo . run --cmd 'repo.reflog={"ref":"origin/main"}' --cmd 'repo.reflog={"ref":"stash"}'
+# recover an entry: a branch at its id, check it out, or move the current branch there
+cargo run -p project-cli -- --repo . run --cmd 'branch.create={"name":"recovered","start":"<id from repo.reflog>"}'
+cargo run -p project-cli -- --repo . run --cmd 'commit.checkout={"rev":"<id from repo.reflog>"}'
+cargo run -p project-cli -- --repo . run --cmd 'branch.reset={"target":"<id from repo.reflog>","mode":"hard","confirm":true}'
+# bisect (S70): start between HEAD (bad) and a good commit, mark the commit checked out, see what is left, end
+cargo run -p project-cli -- --repo . run --cmd 'bisect.start={"good":["v1.0"]}' --cmd bisect.status
+cargo run -p project-cli -- --repo . run --cmd 'bisect.start={"bad":"main","good":["<id>","v0.9"]}'
+cargo run -p project-cli -- --repo . run --cmd 'bisect.mark={"mark":"good"}' --cmd 'bisect.mark={"mark":"skip"}'
+cargo run -p project-cli -- --repo . run --cmd 'bisect.mark={"mark":"bad","rev":"<id>"}'
+# a step refused for local changes (CheckoutConflict, the mark taken back): stash, then the same mark again
+cargo run -p project-cli -- --repo . run --cmd stash.push --cmd 'bisect.mark={"mark":"good"}'
+# "first_bad" in bisect.status once found; back to the starting branch (or detached commit)
+cargo run -p project-cli -- --repo . run --cmd bisect.reset
 # graph that also includes the commits the stashes were created on
 cargo run -p project-cli -- --repo . run --cmd 'repo.log={"all":true,"stashes":true,"limit":20}'
 # merge of a branch into the active branch (fast-forward or merge commit; undoable with edit.undo)

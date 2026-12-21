@@ -1,13 +1,12 @@
 //! Line diff for [`super::MemoryBackend`]: the hunks `git diff` would write with the
-//! default settings (3 lines of context, nearby hunks merged).
+//! default settings (3 lines of context, nearby hunks merged), or with the [`DiffOptions`] of
+//! `diff.*` (another context, whitespace ignored as `git diff -b` / `-w` do).
 //!
 //! It uses the longest common subsequence, in `O(n·m)` time and memory: enough for the small files
 //! of an in-memory repo, not for real files.
 
+use super::{DiffOptions, DiffWhitespace};
 use project_domain::{ByteText, Hunk, Line, LineKind};
-
-/// Context lines around each group of changes, like git's default.
-const CONTEXT: usize = 3;
 
 /// A line of the file: the text without the newline, and whether the newline was there. Two lines are equal only if
 /// both match, as in git (`x` at the end of a file without newline differs from `x\n`).
@@ -53,7 +52,7 @@ enum Op {
 
 /// The operations leading from `a` to `b`; in a changed block the removed lines come before
 /// the added ones, as in git.
-fn ops(a: &[Source], b: &[Source]) -> Vec<Op> {
+fn ops<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Op> {
     let (n, m) = (a.len(), b.len());
     // lcs[i][j]: length of the longest common subsequence of a[i..] and b[j..].
     let mut lcs = vec![vec![0u32; m + 1]; n + 1];
@@ -90,20 +89,69 @@ fn number(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-/// The hunks of the diff from `old` to `new` (whole contents of the two files). Empty if they are equal.
+/// What git's xdiff takes for whitespace (`isspace`).
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// What two lines are compared by: the line itself when whitespace is shown; with whitespace
+/// ignored the text without it (`-w`), or with every run of whitespace as one space and none at
+/// the end (`-b`). The newline is whitespace: with it ignored, a last line without newline equals
+/// the same line with it.
+fn key(line: &Source, whitespace: DiffWhitespace) -> (Vec<u8>, bool) {
+    match whitespace {
+        DiffWhitespace::Show => (line.text.to_vec(), line.newline),
+        DiffWhitespace::IgnoreAll => (
+            line.text
+                .iter()
+                .copied()
+                .filter(|&b| !is_space(b))
+                .collect(),
+            true,
+        ),
+        DiffWhitespace::IgnoreChange => {
+            let mut out = Vec::with_capacity(line.text.len());
+            for &b in line.text {
+                if !is_space(b) {
+                    out.push(b);
+                } else if out.last() != Some(&b' ') {
+                    out.push(b' ');
+                }
+            }
+            if out.last() == Some(&b' ') {
+                out.pop();
+            }
+            (out, true)
+        }
+    }
+}
+
+/// The hunks of the diff from `old` to `new` (whole contents of the two files) with the default
+/// options. Empty if they are equal.
 pub(super) fn hunks(old: &[u8], new: &[u8]) -> Vec<Hunk> {
+    hunks_with(old, new, DiffOptions::default())
+}
+
+/// [`hunks`] with `options`: that many context lines, and lines that differ only in the
+/// whitespace `options.whitespace` ignores are equal (a context line then carries the text of the
+/// new side, as in git). Empty if no line differs.
+pub(super) fn hunks_with(old: &[u8], new: &[u8], options: DiffOptions) -> Vec<Hunk> {
+    let context = options.context as usize;
     let (a, b) = (split(old), split(new));
-    let ops = ops(&a, &b);
+    let keys = |lines: &[Source]| -> Vec<(Vec<u8>, bool)> {
+        lines.iter().map(|l| key(l, options.whitespace)).collect()
+    };
+    let ops = ops(&keys(&a), &keys(&b));
 
     // Groups of changes (indices in `ops`, ends included): two changes separated by at
-    // most 2 × CONTEXT equal lines end up in the same hunk.
+    // most 2 × context equal lines end up in the same hunk.
     let mut groups: Vec<(usize, usize)> = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         if matches!(op, Op::Equal(..)) {
             continue;
         }
         match groups.last_mut() {
-            Some((_, end)) if i - *end <= 2 * CONTEXT + 1 => *end = i,
+            Some((_, end)) if i - *end <= 2 * context + 1 => *end = i,
             _ => groups.push((i, i)),
         }
     }
@@ -126,8 +174,8 @@ pub(super) fn hunks(old: &[u8], new: &[u8]) -> Vec<Hunk> {
     groups
         .into_iter()
         .map(|(start, end)| {
-            let from = start.saturating_sub(CONTEXT);
-            let to = (end + CONTEXT).min(ops.len() - 1);
+            let from = start.saturating_sub(context);
+            let to = (end + context).min(ops.len() - 1);
             let (old_before, new_before) = before[from];
             let (mut old_count, mut new_count) = (0, 0);
             let lines: Vec<Line> = ops[from..=to]
@@ -136,7 +184,7 @@ pub(super) fn hunks(old: &[u8], new: &[u8]) -> Vec<Hunk> {
                     let (kind, source, old_line, new_line) = match *op {
                         Op::Equal(i, j) => (
                             LineKind::Context,
-                            &a[i],
+                            &b[j],
                             Some(number(i + 1)),
                             Some(number(j + 1)),
                         ),

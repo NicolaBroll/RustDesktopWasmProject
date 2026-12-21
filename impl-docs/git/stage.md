@@ -25,7 +25,8 @@ git: `IndexLocked`, without retrying or deleting the lock.
 
 ### `index.stage_lines` / `index.unstage_lines`
 
-Parameters: `{"path", "lines", "digest"}`.
+Parameters: `{"path", "lines", "digest", "context"?, "whitespace"?}` (the last two: "Diff options"
+below; without them the diff seen is the default one, as before S66).
 
 Uses the patch builder (below) and the strict applier: `lines` is a **non-empty** list of
 `LineRef`s (`{"old": n}` / `{"new": n}`) with the line numbers from `diff.worktree` (stage) or
@@ -56,6 +57,41 @@ worktree diff the new id is computed by git, but in the `MemoryBackend` it is fa
 required because whoever chooses the lines has in any case just read the diff the
 numbers come from. It is not a cryptographic hash: it protects against a changed file, not against someone building
 two diffs with the same digest on purpose.
+
+### Diff options: context and whitespace (S66)
+
+`diff.worktree` and `diff.index` can be read with another context or with whitespace ignored
+([reading.md](reading.md) "Diff options"). For the line commands (`index.stage_lines`,
+`index.unstage_lines`, `worktree.discard_lines`):
+
+- **`"context"?: number`** (default 3, `0..=100000`, out of range → `InvalidParams`): the context
+  of the diff the lines and the digest come from. The digest of a diff read with context `n` is
+  `file_digest_at(file, n)`: the hash also covers `n` (for 3 it is the value `file_digest` always
+  gave), so a digest taken with one context is `StaleDiff` against another, even for a short file
+  whose two diffs are equal.
+- **The patch does not depend on the context.** `reread_line_patch` / `reread_discard_line_patch`
+  (`crates/engine/src/git/lines.rs`, used by both backends and by the confirmation of
+  `worktree.discard_lines`): (1) reread the diff with the context given and check the digest
+  against it; (2) if the context is not 3, read the diff **with the standard three lines** too
+  and check that it describes the same change (same paths, kind, modes, ids and the same changed
+  lines, numbers and bytes; otherwise `StaleDiff` with the reason `engine-lines-context-mismatch`:
+  the file changed between the two reads, or git placed the same change on other lines with that
+  context — seen with context 0 in a run of equal lines, where the caller reads the diff again with
+  the default context); (3)
+  build the patch from the standard diff. The `LineRef`s are line numbers in the two files, so
+  they pick the same changed lines whatever the context: the patch, its anchoring and the result
+  of the strict applier are byte for byte those of the same selection with context 3. A
+  zero-context diff (hunks without context, insert-only hunks `@@ -2,0 +3 @@` that only say
+  "after line 2") is therefore never turned into a patch, and `git apply --unidiff-zero` is not
+  needed. Everything after the patch (index entry = old side of the diff, backup, write,
+  re-check) works on the standard diff as before.
+- **`"whitespace"?`**: accepted only so that a caller can pass the options of the diff it shows;
+  the only value allowed is `"show"`. `"ignore_change"` or `"ignore_all"` → `InvalidParams`
+  (`engine-lines-whitespace-ignored`), before the repository is read and whatever the digest: a
+  diff with whitespace ignored hides changed lines and shows new-side text as context, a patch
+  from it would not describe the real change. (`diff.*` gives no digest for such a diff, so a
+  caller cannot have a valid one anyway; and the diffs the commands reread always show
+  whitespace.)
 
 ## Patch builder (domain)
 
@@ -174,7 +210,8 @@ right after, error pointing to the backup). Between the re-check and the write o
 lock only inside `update-index`), so the instant between the re-check and that lock stays uncovered,
 as for stage and unstage. Why it is
 safe: the index entry is exactly the side of the diff the line numbers come from (same
-id), the context is fixed (`--unified=3`), the digest guarantees the diff is the one seen and
+id), the context of the diff the patch is built from is fixed (`--unified=3`, also when the
+user reads the diff with another context: "Diff options" above), the digest guarantees the diff is the one seen and
 the applier never looks for the preimage elsewhere. The worktree is never read or written; the
 configuration that could change the result does not come into play (`diff.context` is
 neutralized in `DIFF_ARGS`; `apply.*` and `core.whitespace` are no longer needed, because `git apply`

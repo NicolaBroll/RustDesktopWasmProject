@@ -1,10 +1,13 @@
 //! [`CliBackend`] and [`CliOpener`]: reading a repository by running `git`.
 
 mod atomic;
+mod backups;
+mod bisect;
 mod branch;
 mod clean;
 mod clone;
 mod commit;
+mod config;
 mod conflict;
 mod discard;
 mod discard_lines;
@@ -15,6 +18,7 @@ mod maintenance;
 mod merge;
 mod pick;
 mod rebase;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod reset;
@@ -25,6 +29,7 @@ mod stash;
 mod submodule;
 mod sync;
 mod tag;
+mod tree;
 mod worktrees;
 
 use crate::GitVersion;
@@ -41,16 +46,17 @@ use project_domain::{
 use project_engine::{
     BACKUP_PREFIX, BlameQuery, BranchDeleted, CloneOutcome, CloneRequest, CommitGraphState,
     CommitOutcome, CommitRequest, ConfigEntry, ConflictResolution, ConflictResolved,
-    ConflictVersions, CredentialPrompter, DiffSpec, DiscardOutcome, DiscardedFile, EngineError,
-    FetchOutcome, FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex, GitMaintenance,
-    GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules, GitWorktrees, HeadState,
-    InitRequest, JobContext, LinePatch, LineSelection, LogQuery, MergeAborted, MergeOutcome,
-    MergeRequest, Message, OperationState, PickKind, PickRequest, PullOutcome, PullRequest,
-    PullSettings, PushOutcome, PushRequest, RebaseRequest, RefRestore, RemoteBranchDelete,
-    RemoteBranchDeleted, RemoteSnapshot, RemoteTagDelete, RepoOpener, RestoreOutcome, SearchQuery,
-    StagedVersion, StashApplied, StashApply, StashDrop, StashDropped, StashEntry, StashPush,
-    TagPush, TagPushed, UpstreamConfig, WorktreeRestore, apply_patch, backup_message, line_patch,
-    path_matches, versions_at_risk_hidden,
+    ConflictVersions, CredentialPrompter, DiffOptions, DiffSpec, DiscardOutcome, DiscardedFile,
+    EngineError, FetchOutcome, FetchRequest, FileBlame, FileLogQuery, GitBackend, GitIndex,
+    GitMaintenance, GitOperations, GitRead, GitRefs, GitRemotes, GitStash, GitSubmodules,
+    GitWorktrees, HeadState, Identity, IdentityFile, IdentityKey, IdentityScope, InitRequest,
+    JobContext, LinePatch, LineSelection, LogQuery, MergeAborted, MergeOutcome, MergeRequest,
+    Message, OperationState, PickKind, PickRequest, PullOutcome, PullRequest, PullSettings,
+    PushOutcome, PushRequest, RebaseRequest, RefRestore, RemoteBranchDelete, RemoteBranchDeleted,
+    RemoteSnapshot, RemoteTagDelete, RepoOpener, RestoreOutcome, SearchQuery, StagedVersion,
+    StashApplied, StashApply, StashDrop, StashDropped, StashEntry, StashPush, TagPush, TagPushed,
+    UpstreamConfig, WorktreeRestore, apply_patch, backup_message, path_matches, reread_line_patch,
+    versions_at_risk_hidden,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -89,6 +95,14 @@ impl CliOpener {
     /// Used by tests for a deterministic environment (e.g. `GIT_CONFIG_GLOBAL=/dev/null`).
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.git.set_env(key.into(), value.into());
+        self
+    }
+
+    /// git does not inherit the environment variable `key` of this process (a value given with
+    /// [`CliOpener::env`] still applies). Used by tests that need a variable to be absent (e.g.
+    /// `GIT_AUTHOR_NAME`, `EMAIL`) whatever the environment they run in.
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.git.unset_env(key.into());
         self
     }
 
@@ -316,6 +330,23 @@ impl RepoOpener for CliOpener {
 
     fn init_repo(&self, request: &InitRequest) -> Result<(), EngineError> {
         self.init_into(request)
+    }
+
+    fn identity(&self) -> Result<Identity, EngineError> {
+        config::read_identity(&self.git, config::Place::Outside)
+    }
+
+    fn global_identity_file(&self) -> Result<IdentityFile, EngineError> {
+        config::read_identity_file(&self.git, config::Place::Outside, IdentityScope::Global)
+    }
+
+    fn set_global_identity(
+        &self,
+        key: IdentityKey,
+        value: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let place = config::Place::Outside;
+        config::write_identity(&self.git, place, IdentityScope::Global, key, value)
     }
 }
 
@@ -1156,7 +1187,13 @@ impl GitRead for CliBackend {
         })
     }
 
-    fn diff(&self, spec: &DiffSpec) -> Result<Diff, EngineError> {
+    fn diff_with(&self, spec: &DiffSpec, options: DiffOptions) -> Result<Diff, EngineError> {
+        // After `DIFF_ARGS`: the last `--unified` wins over its `--unified=3`. Both options
+        // exist in git 2.30; no configuration key ignores whitespace in a diff.
+        let unified = format!("--unified={}", options.context);
+        let mut diff_args = DIFF_ARGS.to_vec();
+        diff_args.extend(options.whitespace.git_arg());
+        diff_args.push(&unified);
         let (parent, id);
         let compare: Vec<&str> = match spec {
             DiffSpec::Worktree { .. } => Vec::new(),
@@ -1180,11 +1217,11 @@ impl GitRead for CliBackend {
             }
         };
         let Some(path) = spec.path() else {
-            return Ok(parse_diff(&self.run_diff(DIFF_ARGS, &compare, &[])?)?);
+            return Ok(parse_diff(&self.run_diff(&diff_args, &compare, &[])?)?);
         };
         let paths = self.diff_paths(&compare, path)?;
         let paths: Vec<&RepoPath> = paths.iter().collect();
-        let mut diff = parse_diff(&self.run_diff(DIFF_ARGS, &compare, &paths)?)?;
+        let mut diff = parse_diff(&self.run_diff(&diff_args, &compare, &paths)?)?;
         // A literal path also includes files under a directory with that name (e.g. if
         // `path` was a file and is now a directory): only the file with that exact path.
         diff.files
@@ -1258,6 +1295,41 @@ impl GitRead for CliBackend {
 
     fn lfs_state(&self) -> Result<project_engine::LfsState, EngineError> {
         self.lfs_status()
+    }
+
+    fn backups(&self) -> Result<Vec<project_engine::BackupInfo>, EngineError> {
+        self.list_backups()
+    }
+
+    fn reflog(
+        &self,
+        query: &project_engine::ReflogQuery,
+    ) -> Result<project_engine::ReflogPage, EngineError> {
+        self.read_reflog(query)
+    }
+
+    fn operation_backups(&self) -> Result<BTreeSet<String>, EngineError> {
+        self.backups_of_operations()
+    }
+
+    fn tree_entry(
+        &self,
+        rev: &Oid,
+        path: &RepoPath,
+    ) -> Result<Option<project_engine::TreeEntry>, EngineError> {
+        self.tree_entry_at(rev, path)
+    }
+
+    fn tree(
+        &self,
+        rev: &Oid,
+        path: Option<&RepoPath>,
+    ) -> Result<Vec<project_engine::TreeEntry>, EngineError> {
+        self.tree_at_rev(rev, path)
+    }
+
+    fn blob_head(&self, oid: &Oid, max_bytes: u64) -> Result<Vec<u8>, EngineError> {
+        self.read_blob_head(oid, max_bytes)
     }
 }
 
@@ -1415,14 +1487,28 @@ impl GitIndex for CliBackend {
         self.restore_ignore_file(request)
     }
 
+    fn restore_file_plan(
+        &self,
+        path: &RepoPath,
+        rev: &Oid,
+    ) -> Result<project_engine::FileRestorePlan, EngineError> {
+        self.plan_restore_file(path, rev)
+    }
+
+    fn restore_file(
+        &mut self,
+        plan: &project_engine::FileRestorePlan,
+    ) -> Result<project_engine::FileRestoreOutcome, EngineError> {
+        self.restore_file_from(plan)
+    }
+
     fn apply_lines(&mut self, selection: &LineSelection) -> Result<Option<String>, EngineError> {
         let operation = selection.command_id();
         let status = self.status_for_write()?;
         let index = self.index_listing()?;
         // The diff is read after the index: if in the meantime another git changed the entry,
         // `check_diff_matches_index` notices.
-        let diff = self.diff(&selection.diff_spec())?;
-        let prepared = line_patch(&diff, selection)?;
+        let prepared = reread_line_patch(&*self, selection)?;
         self.check_diff_matches_index(&index, &prepared, selection.direction)?;
         self.refuse_lfs_lines(prepared.target())?;
 
@@ -1493,6 +1579,10 @@ impl GitIndex for CliBackend {
 }
 
 impl GitRefs for CliBackend {
+    fn delete_backups(&mut self, refs: &[(String, Oid)]) -> Result<(), EngineError> {
+        self.remove_backups(refs)
+    }
+
     fn restore_refs(&mut self, request: &RefRestore) -> Result<RestoreOutcome, EngineError> {
         self.restore(request)
     }
@@ -1730,6 +1820,32 @@ impl GitOperations for CliBackend {
 
     fn rebase_abort(&mut self) -> Result<MergeAborted, EngineError> {
         self.abort_rebase()
+    }
+
+    fn bisect_state(&self) -> Result<Option<project_engine::BisectState>, EngineError> {
+        self.read_bisect()
+    }
+
+    fn bisect_start(
+        &mut self,
+        request: &project_engine::BisectStart,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.start_bisect(request)
+    }
+
+    fn bisect_mark(
+        &mut self,
+        request: &project_engine::BisectMarkRequest,
+    ) -> Result<RestoreOutcome, EngineError> {
+        self.mark_bisect(request)
+    }
+
+    fn bisect_resume(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.resume_bisect()
+    }
+
+    fn bisect_reset(&mut self) -> Result<RestoreOutcome, EngineError> {
+        self.reset_bisect()
     }
 }
 

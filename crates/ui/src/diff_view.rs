@@ -8,6 +8,7 @@ use crate::diff::{
 use crate::icons;
 use crate::lines::{self, LineButtons, LineSelection, Partial};
 use crate::settings;
+use crate::syntax::{self, Span, Tint};
 use crate::{Action, Drag};
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use project_domain::{Change, LineKind};
@@ -18,6 +19,19 @@ const ROW_HEIGHT: f32 = 18.0;
 /// Margin before the text and between columns.
 const PAD: f32 = 6.0;
 
+/// Where "Back" of the diff bar returns to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Back {
+    /// No "Back": the list stays beside the diff.
+    None,
+    /// "< Graph".
+    Graph,
+    /// "< Backups" (S68).
+    Backups,
+    /// "< Reflog" (S71).
+    Reflog,
+}
+
 /// What the view needs for the row selection.
 #[derive(Clone, Copy)]
 pub(crate) struct LinesUi<'a> {
@@ -25,10 +39,12 @@ pub(crate) struct LinesUi<'a> {
     pub selection: Option<&'a LineSelection>,
     /// False during a write or with a confirmation open.
     pub can_write: bool,
-    /// Shows "Back" (closes the diff): not in the file history, where the list stays beside it.
-    pub back: bool,
-    /// Side by side (`true`) or unified: a setting, the toolbar changes it.
-    pub split: bool,
+    /// The "Back" button (closes the diff) and where it goes: not in the file history, where
+    /// the list stays beside it.
+    pub back: Back,
+    /// The layout (side by side or unified) and the options of the diffs: settings, the toolbar
+    /// and its options menu change them.
+    pub prefs: settings::DiffPrefs,
 }
 
 /// The partial selection for the loaded diff: whether it is possible, and the buttons.
@@ -63,10 +79,25 @@ pub(crate) fn diff_panel(
         }
         _ => None,
     };
-    let split = lines_ui.split;
-    toolbar(ui, target, pane, lines_ui.back, split, actions);
+    let split = lines_ui.prefs.split;
+    let marked = toolbar(ui, target, pane, lines_ui.back, lines_ui.prefs, actions);
+    let blocked = state.as_ref().and_then(|s| s.buttons).filter(|b| b.blocked);
+    if !marked && blocked.is_none() {
+        // A bar too narrow for the mark, and no line below that says it: the mark gets a line
+        // of its own, so a diff with whitespace ignored always says so.
+        ui.horizontal(whitespace_badge);
+    }
     if let Some(state) = &state {
-        if split {
+        if let Some(b) = blocked {
+            // Whitespace ignored: no line can be written, in either layout. Say how to get the
+            // buttons back, where the hint on selecting lines would be.
+            ui.horizontal(|ui| {
+                ui.set_min_height(ui.spacing().interact_size.y);
+                let reason = lines::whitespace_reason(b.direction);
+                ui.add(egui::Label::new(egui::RichText::new(&reason).weak()).truncate())
+                    .on_hover_text(reason);
+            });
+        } else if split {
             // The rows are selected in the unified view: here the hunks only.
             if state.buttons.is_some() {
                 ui.add(
@@ -98,6 +129,12 @@ pub(crate) fn diff_panel(
         }
         Pane::Loaded(target, doc) if doc.diff.files.is_empty() => {
             let text = match target.source {
+                // Maybe nothing is left because whitespace is ignored: say so, not "no
+                // changes" (the answer does not tell the two apart).
+                DiffSource::Worktree if doc.whitespace_ignored() => {
+                    tr!("diff-empty-worktree-whitespace")
+                }
+                _ if doc.whitespace_ignored() => tr!("diff-empty-whitespace"),
                 DiffSource::Worktree => tr!("diff-empty-worktree"),
                 _ => tr!("diff-empty"),
             };
@@ -107,33 +144,45 @@ pub(crate) fn diff_panel(
         }
         Pane::Loaded(_, doc) => {
             if let Some(state) = &state {
+                let colour = lines_ui.prefs.colour;
                 if split {
-                    split_view(ui, doc, state.buttons, actions);
+                    split_view(ui, doc, state.buttons, colour, actions);
                 } else {
-                    rows(ui, doc, state, actions);
+                    rows(ui, doc, state, colour, actions);
                 }
             }
         }
     }
 }
 
+/// The room the diff bar keeps for the path and the counters before it shows the "Whitespace
+/// ignored" mark next to them.
+const MARK_RESERVE: f32 = 170.0;
+
 /// Close, path and commit, rows added and removed. The counters and the view toggles keep
 /// their place on the right; path and description are cut before them.
+///
+/// Returns `false` if the diff on screen was read with whitespace ignored and the bar had no
+/// room to say so (the options button is highlighted all the same).
 fn toolbar(
     ui: &mut Ui,
     target: &DiffTarget,
     pane: Pane<'_>,
-    back: bool,
-    split: bool,
+    back: Back,
+    prefs: settings::DiffPrefs,
     actions: &mut Vec<Action>,
-) {
+) -> bool {
+    let split = prefs.split;
+    let mut marked = true;
     ui.horizontal(|ui| {
-        if back {
-            if ui
-                .button(tr!("diff-back"))
-                .on_hover_text(tr!("diff-back-hint"))
-                .clicked()
-            {
+        let labels = match back {
+            Back::None => None,
+            Back::Graph => Some((tr!("diff-back"), tr!("diff-back-hint"))),
+            Back::Backups => Some((tr!("diff-back-backups"), tr!("diff-back-backups-hint"))),
+            Back::Reflog => Some((tr!("diff-back-reflog"), tr!("diff-back-reflog-hint"))),
+        };
+        if let Some((label, hint)) = labels {
+            if ui.button(label).on_hover_text(hint).clicked() {
                 actions.push(Action::Diff(diff::Action::Close));
             }
             ui.separator();
@@ -149,6 +198,19 @@ fn toolbar(
                     actions.push(Action::Settings(settings::Action::Change(
                         settings::Change::DiffSplit(value),
                     )));
+                }
+            }
+            // What the diff on screen was read with: while another is on its way the mark
+            // still describes the lines shown.
+            let ignored = match pane {
+                Pane::Loaded(_, doc) => doc.whitespace_ignored(),
+                _ => false,
+            };
+            options_menu(ui, prefs, ignored, actions);
+            if ignored {
+                marked = whitespace_badge_width(ui) + MARK_RESERVE <= ui.available_width();
+                if marked {
+                    whitespace_badge(ui);
                 }
             }
             if let Pane::Loaded(_, doc) = pane
@@ -200,6 +262,88 @@ fn toolbar(
             });
         });
     });
+    marked
+}
+
+/// The options menu of the diff bar (S66): whitespace shown or ignored, the context lines. A
+/// choice is a setting, the same for every diff of the app; the open diff is read again with it.
+/// With whitespace `ignored` in the diff on screen the button stays highlighted.
+fn options_menu(ui: &mut Ui, prefs: settings::DiffPrefs, ignored: bool, actions: &mut Vec<Action>) {
+    use settings::{Change, Context, Whitespace};
+    let button = egui::Button::selectable(ignored, icons::text(icons::MORE, 14.0));
+    let mut change = None;
+    egui::containers::menu::MenuButton::from_button(button)
+        .ui(ui, |ui| {
+            let whitespace = [
+                (
+                    Whitespace::IgnoreChange,
+                    tr!("diff-options-ignore-change"),
+                    tr!("diff-options-ignore-change-hint"),
+                ),
+                (
+                    Whitespace::IgnoreAll,
+                    tr!("diff-options-ignore-all"),
+                    tr!("diff-options-ignore-all-hint"),
+                ),
+            ];
+            for (value, label, hint) in whitespace {
+                let mut on = prefs.whitespace == value;
+                if ui.checkbox(&mut on, label).on_hover_text(hint).clicked() {
+                    // Ticking one unticks the other; unticking shows whitespace again.
+                    let value = if on { value } else { Whitespace::Show };
+                    change = Some(Change::DiffWhitespace(value));
+                }
+            }
+            ui.separator();
+            ui.weak(tr!("diff-options-context"));
+            for context in Context::ALL {
+                let label = match context {
+                    Context::WholeFile => tr!("diff-options-context-all"),
+                    _ => tr!("diff-options-context-lines", n = context.lines()),
+                };
+                let chosen = prefs.context == context;
+                if ui.radio(chosen, label).clicked() && !chosen {
+                    change = Some(Change::DiffContext(context));
+                }
+            }
+        })
+        .0
+        .on_hover_text(tr!("diff-options-hint"));
+    if let Some(change) = change {
+        actions.push(Action::Settings(settings::Action::Change(change)));
+    }
+}
+
+/// Space between the text of [`whitespace_badge`] and its border, on each side.
+const BADGE_MARGIN: i8 = 4;
+
+/// The width [`whitespace_badge`] takes in the bar, with the space before the next widget.
+fn whitespace_badge_width(ui: &Ui) -> f32 {
+    let text = egui::RichText::new(tr!("diff-whitespace-ignored")).small();
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Small,
+    );
+    galley.size().x + 2.0 * f32::from(BADGE_MARGIN) + ui.spacing().item_spacing.x
+}
+
+/// The mark of a diff read with whitespace ignored, in the diff bar: what is on screen is not
+/// the whole change.
+fn whitespace_badge(ui: &mut Ui) {
+    let warn = ui.visuals().warn_fg_color;
+    let text = egui::RichText::new(tr!("diff-whitespace-ignored"))
+        .small()
+        .color(warn);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, warn.gamma_multiply(0.6)))
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(BADGE_MARGIN, 0))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(text).selectable(false))
+                .on_hover_text(tr!("diff-whitespace-ignored-hint"));
+        });
 }
 
 /// Under the diff bar: the buttons for the selected rows, how to select them, or why the
@@ -241,22 +385,18 @@ fn lines_bar(ui: &mut Ui, state: &LineState<'_>, actions: &mut Vec<Action>) {
         let button = ui
             .add_enabled(b.selected, egui::Button::new(label))
             .on_hover_text(help)
-            .on_disabled_hover_text(tr!("diff-wait-write"));
+            .on_disabled_hover_text(b.disabled_reason());
         if button.clicked() {
             actions.push(Action::Lines(lines::Action::Selected));
         }
-        if let Some(allowed) = b.discard {
+        if b.discard.is_some() {
             let discard = ui
                 .add_enabled(
                     b.discard_selected(),
                     egui::Button::new(tr!("diff-discard-selected", n = b.count)),
                 )
                 .on_hover_text(tr!("diff-discard-selected-hint"))
-                .on_disabled_hover_text(if allowed {
-                    tr!("diff-wait-write")
-                } else {
-                    lines::discard_unavailable()
-                });
+                .on_disabled_hover_text(b.discard_disabled_reason());
             if discard.clicked() {
                 actions.push(Action::Lines(lines::Action::DiscardSelected));
             }
@@ -309,32 +449,22 @@ struct Style {
     selected_bg: Color32,
     selected_bar: Color32,
     hover_bg: Color32,
+    /// The theme is dark: the code colours (S67) are its own.
+    dark: bool,
+    /// "Colour the code in diffs" is on.
+    colour: bool,
     /// Width of the number column (two numbers and the sign).
     gutter_w: f32,
     number_w: usize,
 }
 
 impl Style {
-    fn new(ui: &Ui, doc: &DiffDoc) -> Self {
+    fn new(ui: &Ui, doc: &DiffDoc, colour: bool) -> Self {
         let mono = crate::theme::mono();
         let char_w = ui.ctx().fonts_mut(|f| f.glyph_width(&mono, '0'));
         let dark = ui.visuals().dark_mode;
         let alpha = |r, g, b, a| Color32::from_rgba_unmultiplied(r, g, b, a);
-        let (added_bg, removed_bg, added_gutter, removed_gutter) = if dark {
-            (
-                alpha(0x2e, 0xa0, 0x43, 46),
-                alpha(0xf8, 0x51, 0x49, 46),
-                alpha(0x2e, 0xa0, 0x43, 90),
-                alpha(0xf8, 0x51, 0x49, 90),
-            )
-        } else {
-            (
-                alpha(0x2d, 0xa4, 0x4e, 40),
-                alpha(0xf0, 0x40, 0x40, 36),
-                alpha(0x2d, 0xa4, 0x4e, 80),
-                alpha(0xf0, 0x40, 0x40, 72),
-            )
-        };
+        let tints = crate::theme::diff_tints(dark);
         let number_w = doc.number_width;
         // `old new +`, with margins.
         let gutter_w = (2 * number_w + 2) as f32 * char_w + 4.0 * PAD;
@@ -345,12 +475,14 @@ impl Style {
             text: ui.visuals().text_color(),
             weak: ui.visuals().weak_text_color(),
             strong: ui.visuals().strong_text_color(),
-            added_bg,
-            removed_bg,
-            added_gutter,
-            removed_gutter,
-            added_word: alpha(0x2e, 0xa0, 0x43, if dark { 110 } else { 90 }),
-            removed_word: alpha(0xf8, 0x51, 0x49, if dark { 110 } else { 80 }),
+            added_bg: tints.added,
+            removed_bg: tints.removed,
+            added_gutter: tints.added_gutter,
+            removed_gutter: tints.removed_gutter,
+            added_word: tints.added_word,
+            removed_word: tints.removed_word,
+            dark,
+            colour,
             hunk_bg: alpha(0x4c, 0x9a, 0xf0, if dark { 34 } else { 28 }),
             hunk_text: if dark {
                 Color32::from_rgb(0x8c, 0xb8, 0xf0)
@@ -382,8 +514,14 @@ impl Style {
 
 /// The diff rows, virtualized: only the visible ones are drawn, even with thousands of
 /// rows. The text scrolls horizontally; the line numbers stay fixed on the left.
-fn rows(ui: &mut Ui, doc: &DiffDoc, state: &LineState<'_>, actions: &mut Vec<Action>) {
-    let style = Style::new(ui, doc);
+fn rows(
+    ui: &mut Ui,
+    doc: &DiffDoc,
+    state: &LineState<'_>,
+    colour: bool,
+    actions: &mut Vec<Action>,
+) {
+    let style = Style::new(ui, doc, colour);
     let buttons = state.buttons;
     let selectable_lines = buttons.is_some();
     let (pointer, down) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
@@ -483,22 +621,18 @@ fn hunk_button(
         }
     };
     // Right to left: "Discard hunk…" is the rightmost, "Stage hunk" next to it.
-    let discard = b.discard.map(|allowed| {
+    let discard = b.discard.map(|_| {
         cell.add_enabled(
             b.discard_hunk(),
             egui::Button::new(tr!("diff-discard-hunk")).small(),
         )
         .on_hover_text(tr!("diff-discard-hunk-hint"))
-        .on_disabled_hover_text(if allowed {
-            tr!("diff-wait-write")
-        } else {
-            lines::discard_unavailable()
-        })
+        .on_disabled_hover_text(b.discard_disabled_reason())
     });
     let button = cell
         .add_enabled(b.hunks, egui::Button::new(label).small())
         .on_hover_text(help)
-        .on_disabled_hover_text(tr!("diff-wait-write"));
+        .on_disabled_hover_text(b.disabled_reason());
     let strip = Rect::from_x_y_ranges(button.rect.left() - 2.0 * PAD..=right + PAD, rect.y_range());
     // The hunk color is translucent: on the panel color, so the text under it is hidden.
     let under = egui::Shape::rect_filled(strip, 0.0, ui.visuals().panel_fill);
@@ -625,6 +759,7 @@ fn paint_row(
             paint_text(
                 painter,
                 &line.content.to_string_lossy(),
+                doc.code(*f, *h, *l),
                 pos2(text_x, mid),
                 style,
             );
@@ -668,32 +803,71 @@ fn paint_row(
 }
 
 /// The content of a row, with expanded tabs, dim control characters and the cut sign
-/// if it is too long.
-fn paint_text(painter: &egui::Painter, content: &str, at: egui::Pos2, style: &Style) {
+/// if it is too long; with `code` (its colours, S67) and colouring on, each run in its colour.
+fn paint_text(
+    painter: &egui::Painter,
+    content: &str,
+    code: Option<&[Span]>,
+    at: egui::Pos2,
+    style: &Style,
+) {
+    let colours = CodeColours {
+        text: style.text,
+        weak: style.weak,
+        dark: style.dark,
+    };
+    let code = code.filter(|_| style.colour).unwrap_or_default();
+    let job = line_job(content, code, &style.mono, colours);
+    let galley = painter.layout_job(job);
+    let top = at.y - galley.size().y / 2.0;
+    painter.galley(pos2(at.x, top), galley, style.text);
+}
+
+/// The colours a line of code is drawn with.
+#[derive(Clone, Copy)]
+pub(crate) struct CodeColours {
+    pub text: Color32,
+    pub weak: Color32,
+    /// The theme is dark ([`crate::theme::code`]).
+    pub dark: bool,
+}
+
+/// The text of a line of code as [`display_line`] shows it, in `font`: plain text, weak control
+/// characters and cut sign, and the runs of `code` in their colours. For the diff, the blame and
+/// the conflict panes.
+pub(crate) fn line_job(
+    content: &str,
+    code: &[Span],
+    font: &FontId,
+    colours: CodeColours,
+) -> egui::text::LayoutJob {
     let shown = display_line(content);
     let format = |color| egui::TextFormat {
-        font_id: style.mono.clone(),
+        font_id: font.clone(),
         color,
         ..Default::default()
     };
     let mut job = egui::text::LayoutJob::default();
-    for (text, special) in &shown.spans {
-        job.append(
-            text,
-            0.0,
-            format(if *special { style.weak } else { style.text }),
-        );
+    for (text, tint) in syntax::pieces(&shown, code) {
+        let color = match tint {
+            Tint::Plain => colours.text,
+            Tint::Weak => colours.weak,
+            Tint::Code(class) => crate::theme::code(class, colours.dark),
+        };
+        job.append(text, 0.0, format(color));
     }
     if shown.cut > 0 {
         job.append(
             &tr!("diff-line-cut", n = shown.cut),
             0.0,
-            format(style.weak),
+            format(colours.weak),
         );
     }
-    let galley = painter.layout_job(job);
-    let top = at.y - galley.size().y / 2.0;
-    painter.galley(pos2(at.x, top), galley, style.text);
+    if job.sections.is_empty() {
+        // An empty line is still a row of the font's height (a label of the conflict panes).
+        job.append("", 0.0, format(colours.text));
+    }
+    job
 }
 
 /// The background of the changed words (`columns`) of a line whose text starts at `text_x`.
@@ -717,8 +891,14 @@ fn paint_words(
 /// The side by side view: the old file on the left, the new one on the right, each line next
 /// to the one that replaces it. The text is cut at the middle (no horizontal scroll); the hunks
 /// keep their button, the rows are selected in the unified view.
-fn split_view(ui: &mut Ui, doc: &DiffDoc, buttons: Option<LineButtons>, actions: &mut Vec<Action>) {
-    let style = Style::new(ui, doc);
+fn split_view(
+    ui: &mut Ui,
+    doc: &DiffDoc,
+    buttons: Option<LineButtons>,
+    colour: bool,
+    actions: &mut Vec<Action>,
+) {
+    let style = Style::new(ui, doc, colour);
     egui::ScrollArea::vertical()
         .id_salt("diff-split")
         .auto_shrink(false)
@@ -821,6 +1001,7 @@ fn paint_side(
     paint_text(
         &painter,
         &line.content.to_string_lossy(),
+        doc.code(f, h, l),
         pos2(text_x, mid),
         style,
     );

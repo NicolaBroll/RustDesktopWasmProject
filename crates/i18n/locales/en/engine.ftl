@@ -15,6 +15,7 @@ engine-not-allowed = operation refused: { $reason }
 engine-stale-diff = the diff of `{ $path }` is no longer the one that was read ({ $reason }): nothing changed, reload the diff and select again
 engine-nothing-to-commit = nothing to commit: the index matches HEAD. Stage the changes (`index.stage`), or use `amend` to change only the message of the last commit
 engine-confirm-required = `{ $command }` needs confirmation: { $reason }. Nothing changed; to proceed, repeat the command with `"confirm": true`
+engine-confirm-required-expected = `{ $command }` needs confirmation: { $reason }. Nothing changed; to proceed, repeat the command with `"confirm": true` and `"expected": { $expected }`
 engine-post-commit-id-backup = commit { $id } was created, but { $reason }; the commit rewritten by `amend` is saved in `{ $backup }`: do not repeat the commit, reload status and log
 engine-post-commit-id = commit { $id } was created, but { $reason }: do not repeat the commit, reload status and log
 engine-post-commit-backup = the commit was created, but { $reason }; the commit rewritten by `amend` is saved in `{ $backup }`: do not repeat the commit, reload status and log
@@ -94,6 +95,7 @@ engine-operation-in-progress = { $operation ->
    *[am] a `git am`
 } is in progress: `{ $command }` { $what } in the middle of the operation, nothing changed. Finish or abort the operation and try again
 engine-busy-checkout = would switch branch
+engine-busy-bisect = would start a bisect
 engine-busy-branch-delete = would delete a branch
 engine-busy-branch-rename = would rename a branch
 engine-busy-stash-apply = would apply the stash
@@ -140,6 +142,7 @@ engine-git-unexpected-output = unexpected output: `{ $output }`
 engine-git-no-commit = no commit read for `{ $hex }`
 engine-range-not-commit = `{ $rev }` is not a commit
 engine-range-no-base = `{ $from }` and `{ $to }` have no common history: there is no merge base to compare against
+engine-diff-context-range = `context` is { $context }: give a number of context lines from 0 to { $max }
 engine-command-quoted = `{ $id }`
 # An error with a note at the end (what was left changed, where the backup is).
 engine-note-newline =
@@ -165,3 +168,4 @@ engine-commit-graph-disabled = `core.commitGraph` is `false`: git would not read
 engine-commit-graph-shallow = Shallow repository: git neither writes nor reads a commit-graph here, nothing written
 engine-commit-graph-replaced = Replace refs (refs/replace) or grafts: git neither writes nor reads a commit-graph here, nothing written
 engine-busy-upstream = would change the upstream of a branch
+engine-io-error = input/output error: { $error }

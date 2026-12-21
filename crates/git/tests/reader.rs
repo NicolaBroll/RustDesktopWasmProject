@@ -25,12 +25,14 @@ fn opened(repo: &Repo) -> (Registry, Session) {
 /// boolean says whether it answers there (`conflict.show`: no file is in conflict).
 fn reads() -> Vec<(&'static str, Value, bool)> {
     vec![
+        ("bisect.status", json!({}), true),
         (
             "branch.reset_preview",
             json!({ "target": "HEAD", "mode": "hard" }),
             true,
         ),
         ("commit.show", json!({ "id": "HEAD" }), true),
+        ("config.identity", json!({}), true),
         ("conflict.show", json!({ "path": "a.txt" }), false),
         ("diff.commit", json!({ "id": "HEAD" }), true),
         ("diff.index", json!({}), true),
@@ -42,15 +44,18 @@ fn reads() -> Vec<(&'static str, Value, bool)> {
         ("diff.worktree", json!({}), true),
         ("file.blame", json!({ "path": "a.txt" }), true),
         ("file.log", json!({ "path": "a.txt" }), true),
+        ("file.show", json!({ "rev": "HEAD", "path": "a.txt" }), true),
         ("rebase.plan", json!({ "base": "HEAD~1" }), true),
         ("remote.list", json!({}), true),
         ("repo.lfs_paths", json!({ "paths": ["a.txt"] }), true),
         ("repo.lfs_status", json!({}), true),
         ("repo.log", json!({}), true),
         ("repo.operation", json!({}), true),
+        ("repo.reflog", json!({}), true),
         ("repo.refs", json!({}), true),
         ("repo.search", json!({ "query": "first" }), true),
         ("repo.status", json!({}), true),
+        ("repo.tree", json!({ "rev": "HEAD" }), true),
         ("stash.list", json!({}), true),
         ("submodule.list", json!({}), true),
         ("worktree.list", json!({}), true),

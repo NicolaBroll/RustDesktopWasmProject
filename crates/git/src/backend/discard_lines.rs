@@ -5,7 +5,7 @@
 //!
 //! 1. status without `core.fsmonitor` and [`discard_lines_target`] (the refusals of
 //!    `worktree.discard`, only a modified file); the index entry (`ls-files -s`) is the status one;
-//! 2. the file's `diff.worktree` diff and [`discard_line_patch`] (digest, selection); the diff's
+//! 2. the file's `diff.worktree` diff and [`reread_discard_line_patch`] (digest, selection); the diff's
 //!    old side must be that index entry; a file stored in Git LFS is refused (its diff is the
 //!    pointer text, see `lfs.rs`);
 //! 3. every folder on the path is a real folder; the file is a regular file (`lstat`): its bytes
@@ -36,8 +36,8 @@ use super::clean::file_mode;
 use crate::command::{failure, os_from_bytes};
 use project_domain::{Oid, RepoPath};
 use project_engine::{
-    DiscardLines, DiscardLinesOutcome, EngineError, GitRead, LinesBackup, LinesRestore, Message,
-    RestoreOutcome, apply_patch, discard_line_patch, discard_lines_target,
+    DiscardLines, DiscardLinesOutcome, EngineError, LinesBackup, LinesRestore, Message,
+    RestoreOutcome, apply_patch, discard_lines_target, reread_discard_line_patch,
 };
 use std::ffi::{OsStr, OsString};
 
@@ -54,8 +54,7 @@ impl CliBackend {
         if index.get(path).map(|e| (e.mode, e.oid)) != Some(entry) {
             return Err(EngineError::NotAllowed(msg!("engine-discard-index-moved")));
         }
-        let diff = self.diff(&selection.diff_spec())?;
-        let prepared = discard_line_patch(&diff, selection)?;
+        let prepared = reread_discard_line_patch(&*self, selection)?;
         self.refuse_lfs_lines(path)?;
         let changed = || EngineError::StaleDiff {
             path: path.to_string(),

@@ -8,7 +8,7 @@
 
 use super::{MemoryBackend, content_oid};
 use crate::git::{
-    BACKUP_PREFIX, GitRead, LineSelection, apply_patch, line_patch, versions_at_risk,
+    BACKUP_PREFIX, GitRead, LineSelection, apply_patch, reread_line_patch, versions_at_risk,
 };
 use crate::{EngineError, path_matches as matches};
 use project_domain::{
@@ -445,8 +445,7 @@ impl MemoryBackend {
         &mut self,
         selection: &LineSelection,
     ) -> Result<Option<String>, EngineError> {
-        let diff = self.diff(&selection.diff_spec())?;
-        let prepared = line_patch(&diff, selection)?;
+        let prepared = reread_line_patch(&*self, selection)?;
         let target = prepared.target().clone();
         let not_in_index = || EngineError::Git {
             command: "apply".to_owned(),
@@ -602,3 +601,7 @@ mod tests;
 #[cfg(test)]
 #[path = "lines_tests.rs"]
 mod lines_tests;
+
+#[cfg(test)]
+#[path = "diff_options_tests.rs"]
+mod diff_options_tests;

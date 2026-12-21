@@ -122,7 +122,10 @@ fn ctrl_click_compares_and_a_file_opens_its_range_diff() {
         source: c.source(false),
         path: path.clone(),
     };
-    assert_eq!(target.request().0, "diff.range");
+    assert_eq!(
+        target.request(project_engine::DiffOptions::default()).0,
+        "diff.range"
+    );
     act(&mut tab, TabAction::Diff(crate::diff::Action::Open(target)));
     assert!(matches!(repo(&tab).diff.pane(), Pane::Loaded(t, doc)
         if t.path == path && !doc.diff.files.is_empty()));
@@ -226,6 +229,8 @@ fn a_stale_answer_is_dropped() {
         to: Oid::from_bytes([2; 20]),
         base: None,
         diff: project_domain::Diff { files: Vec::new() },
+        options: project_engine::DiffOptions::default(),
+        partial: None,
     };
     assert!(!b.receive(first, Ok(result.clone())));
     assert!(b.receive(second, Ok(result)));

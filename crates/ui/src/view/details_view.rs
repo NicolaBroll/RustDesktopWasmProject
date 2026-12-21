@@ -5,17 +5,34 @@ pub(super) fn signer(sig: &Signature) -> String {
     format!("{} <{}>", sig.name, sig.email)
 }
 
-/// Panel on the right: message and metadata of the selected commit, then the changed files.
+/// What the file part of the details panel needs besides the commit.
+#[derive(Clone, Copy)]
+pub(crate) struct FilesUi<'a> {
+    /// The file of the open diff, highlighted.
+    pub open: Option<&'a DiffTarget>,
+    /// The tree browsed (S69): shown in place of the changed files when it is of this commit.
+    pub tree: &'a crate::tree::TreeBox,
+    /// No write in progress and no dialog open: "Restore…" can start.
+    pub can_write: bool,
+}
+
+/// Panel on the right: message and metadata of the selected commit, then the changed files, or
+/// all the files of the commit when they are browsed (S69).
 ///
 /// `selected` is the commit of the list: while `commit.show` works its message
-/// and metadata are shown right away, the files arrive later. `open` is the file of the open diff, highlighted.
+/// and metadata are shown right away, the files arrive later.
 pub(crate) fn details_panel(
     ui: &mut Ui,
     selected: Option<&Commit>,
     shown: Shown<'_>,
-    open: Option<&DiffTarget>,
+    files_ui: FilesUi<'_>,
     actions: &mut Vec<Action>,
 ) {
+    let FilesUi {
+        open,
+        tree,
+        can_write,
+    } = files_ui;
     let (commit, compared_to) = match &shown {
         Shown::Nothing => {
             ui.centered_and_justified(|ui| ui.weak(tr!("details-no-commit")));
@@ -27,7 +44,11 @@ pub(crate) fn details_panel(
     // The message can be long: it scrolls on its own and leaves the files their rows, at least
     // half the panel when they are many.
     let files = match &shown {
-        Shown::Loaded(details) => details.files.len().max(1),
+        Shown::Loaded(details) => match tree.browse_of(details.commit.id) {
+            // The tree's rows, folders opened included.
+            Some(browse) => browse.rows().len().max(1),
+            None => details.files.len().max(1),
+        },
         _ => 1,
     };
     let files_h = FILES_TITLE + files as f32 * (FILE_ROW_HEIGHT + ui.spacing().item_spacing.y);
@@ -58,14 +79,26 @@ pub(crate) fn details_panel(
         }
         Shown::Loaded(details) => {
             let id = details.commit.id;
-            changed_files(
-                ui,
-                DiffSource::Commit(id),
-                id,
-                &details.files,
-                open,
-                actions,
-            );
+            let browse = tree.browse_of(id);
+            files_switch(ui, id, browse.is_some(), actions);
+            match browse {
+                Some(browse) => {
+                    let open_file = tree.file().filter(|f| f.rev == id).map(|f| &f.path);
+                    tree_panel(ui, browse, open_file, can_write, actions);
+                }
+                None => changed_files(
+                    ui,
+                    DiffSource::Commit(id),
+                    id,
+                    &details.files,
+                    open,
+                    Some(RestoreFrom {
+                        parent: details.compared_to,
+                        can_write,
+                    }),
+                    actions,
+                ),
+            }
         }
     }
 }
@@ -149,8 +182,36 @@ pub(super) fn commit_header(
     ui.add_space(4.0);
 }
 
+/// "Restore…" in the menu of the changed files of a commit (S69).
+#[derive(Clone, Copy)]
+pub(super) struct RestoreFrom {
+    /// The commit the files are compared to (the first parent): "the version before".
+    pub parent: Option<Oid>,
+    /// No write in progress and no dialog open.
+    pub can_write: bool,
+}
+
 /// Height of the files' title and the separator above it.
-const FILES_TITLE: f32 = 32.0;
+const FILES_TITLE: f32 = 56.0;
+
+/// "Changed files" | "All files" above the file list of a commit (S69).
+fn files_switch(ui: &mut Ui, id: Oid, browsing: bool, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        let changes = ui
+            .selectable_label(!browsing, tr!("tree-tab-changes"))
+            .on_hover_text(tr!("tree-tab-changes-hint"));
+        if changes.clicked() && browsing {
+            actions.push(Action::Tree(crate::tree::Action::Changes));
+        }
+        let all = ui
+            .selectable_label(browsing, tr!("tree-tab-all"))
+            .on_hover_text(tr!("tree-tab-all-hint", id = id.short()));
+        if all.clicked() && !browsing {
+            actions.push(Action::Tree(crate::tree::Action::Browse(id)));
+        }
+    });
+    ui.add_space(2.0);
+}
 
 /// Height of a row of the file list.
 pub(super) const FILE_ROW_HEIGHT: f32 = 20.0;
@@ -189,13 +250,15 @@ pub(super) fn reveal_open_row(ui: &Ui, first: usize, open: Option<usize>, row_he
 
 /// List of the changed files of `source` (a commit or a comparison), virtualized: only the
 /// visible rows are drawn. A click on a file opens its diff; the file of the open diff (`open`)
-/// is highlighted. Blame and history in the menu are at commit `commit`.
+/// is highlighted. Blame and history in the menu are at commit `commit`; with `restore` (the
+/// files of a commit, not of a comparison) the menu also restores a version (S69).
 pub(super) fn changed_files(
     ui: &mut Ui,
     source: DiffSource,
     commit: Oid,
     files: &[ChangedFile],
     open: Option<&DiffTarget>,
+    restore: Option<RestoreFrom>,
     actions: &mut Vec<Action>,
 ) {
     ui.strong(tr!("details-files-changed", n = files.len()));
@@ -279,6 +342,12 @@ pub(super) fn changed_files(
                         .then(|| tr!("details-blame-deleted"))
                         .or_else(|| file.is_submodule().then(|| tr!("details-blame-submodule")));
                     file_menu_entries(ui, &file.path, Some(commit), blame_off, actions);
+                    if let Some(from) = restore {
+                        ui.separator();
+                        let [this, before] = crate::restore::of_changed(commit, from.parent, file);
+                        restore_entries(ui, this, before, from.can_write, actions);
+                        ui.separator();
+                    }
                     launch_entries(ui, &file.path, file.change == Change::Deleted, actions);
                 });
             }

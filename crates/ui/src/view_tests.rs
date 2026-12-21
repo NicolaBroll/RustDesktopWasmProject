@@ -70,11 +70,16 @@ impl Screen {
     }
 
     fn with(opener: MemoryOpener, repo: Option<&str>) -> Self {
+        Self::on(Arc::new(Inline), opener, repo)
+    }
+
+    /// [`Screen::with`] on `platform`.
+    fn on(platform: Arc<dyn Platform>, opener: MemoryOpener, repo: Option<&str>) -> Self {
         let ctx = egui::Context::default();
         crate::icons::install(&ctx);
         crate::theme::install_text_styles(&ctx);
         let app = App::restore(
-            Arc::new(Inline),
+            platform,
             Arc::new(opener),
             Arc::new(|| {}),
             Saved::default(),
@@ -737,6 +742,7 @@ fn conflicts_left_by_a_stash_are_a_notice() {
                 command: "stash.apply",
                 id: stash.id,
                 restore_index: false,
+                backup: false,
             })
             .unwrap();
         assert!(!applied.conflicts.is_empty());
@@ -1965,4 +1971,1164 @@ fn a_toolbar_without_room_moves_its_last_buttons_into_a_menu() {
     assert_eq!(drawn(&painted), buttons, "bar and menu together");
     let push = painted.iter().find(|p| p.text.starts_with("Push "));
     assert_eq!(push.map(|p| p.text.as_str()), Some("Push ↑1"), "the count");
+}
+
+/// The repo `repo` with its own "Ada", for the user "A. L." whose git has `env` set.
+fn identities(mut repo: MemoryBackend, env: &[&str]) -> MemoryOpener {
+    use project_engine::{IdentityKey, RepoOpener as _};
+    repo.set_identity("Ada", "ada@example.com");
+    let mut opener = MemoryOpener::new();
+    opener.insert(PATH, repo);
+    let set = |key, value| opener.set_global_identity(key, Some(value)).unwrap();
+    set(IdentityKey::Name, "A. L.");
+    set(IdentityKey::Email, "al@example.com");
+    for name in env {
+        opener.set_identity_env(name, "x");
+    }
+    opener
+}
+
+/// The settings open on "Git", read.
+fn git_section(opener: MemoryOpener, repo: Option<&str>) -> (Screen, Vec<Painted>) {
+    use crate::settings::{Action as S, Section};
+    let mut screen = Screen::with(opener, repo);
+    screen.frames(3);
+    screen.act(A::Settings(S::Open));
+    let painted = screen.shows(
+        A::Settings(S::Section(Section::Git)),
+        &["Name and email of your commits", "For all repositories"],
+    );
+    (screen, painted)
+}
+
+fn typed(text: &str) -> Vec<egui::Event> {
+    vec![egui::Event::Text(text.to_owned())]
+}
+
+/// S65: the "Git" section shows the repo's own values, where git takes each one from, the
+/// values they hide and the environment that wins; "Save" writes the chosen scope.
+#[test]
+fn the_git_section_of_the_settings() {
+    use crate::identity::Action as I;
+    use crate::settings::Action as S;
+    use project_engine::IdentityKey;
+    let opener = identities(MemoryBackend::sample(), &["GIT_COMMITTER_NAME"]);
+    let (mut screen, painted) = git_section(opener, Some(PATH));
+    assert_shows(
+        &painted,
+        &[
+            "Only for this repository",
+            "Ada",
+            "ada@example.com",
+            "What git uses in “repo”",
+            "(set for this repository)",
+            "This repository has its own name: the one for all repositories (“A. L.”) is not \
+             used here.",
+            "This repository has its own email",
+            "The environment variable GIT_COMMITTER_NAME is set where the app was started",
+            "Save",
+        ],
+    );
+    assert!(!screen.app.identity.can_save());
+
+    // The other scope: its values in the fields, nothing written.
+    let painted = screen.click_on(&painted, "For all repositories", Primary);
+    assert_shows(&painted, &["A. L.", "al@example.com"]);
+    let email = "lovelace@example.com";
+    screen.act(A::Settings(S::Identity(I::Email(email.to_owned()))));
+    let painted = screen.frames(1);
+    assert_eq!(&*screen.tab().notice, "", "nothing saved yet");
+    let painted = screen.click_on(&painted, "Save", Primary);
+    let saved = "Name and email saved for all repositories. Before: name “A. L.”, email \
+                 “al@example.com”.";
+    assert_shows(&painted, &[saved, email]);
+    assert_eq!(&*screen.tab().notice, saved, "in the status bar too");
+    let form = &screen.app.identity;
+    let global = &form.identity().expect("read").global;
+    assert_eq!(global.email.as_deref(), Some(email));
+    assert_eq!(global.name.as_deref(), Some("A. L."));
+    assert_eq!(form.text(IdentityKey::Name), "A. L.");
+    assert!(!form.can_save());
+
+    // A narrow window: the page wraps, nothing goes beyond the edge.
+    screen.size = egui::vec2(560.0, 640.0);
+    let painted = screen.shows_frames(&["What git uses in “repo”", "GIT_COMMITTER_NAME"]);
+    let of_the_page = |p: &&Painted| p.text.contains("repositor") || p.text.contains("variable");
+    let page: Vec<_> = painted.iter().filter(of_the_page).collect();
+    assert!(page.len() >= 6, "{page:?}");
+    for p in page {
+        let inside = p.pos.x >= 0.0 && p.pos.x + p.width <= screen.size.x;
+        assert!(inside, "beyond the edge: {p:?}");
+    }
+    // A low one (the smallest the app allows): the page scrolls, "Close" stays in view.
+    screen.size = egui::vec2(640.0, 400.0);
+    let painted = screen.shows_frames(&["Name and email of your commits", "Close"]);
+    let close = painted.iter().rfind(|p| p.text == "Close").expect("Close");
+    assert!(close.pos.y + 20.0 <= screen.size.y, "{close:?}");
+    let title = painted
+        .iter()
+        .rfind(|p| p.text == "Settings")
+        .expect("the title");
+    assert!(title.pos.y >= 0.0, "{title:?}");
+    let last = |p: &Painted| p.text.contains("GIT_COMMITTER_NAME");
+    assert!(
+        !painted.iter().any(last),
+        "the end of the page is scrolled away"
+    );
+
+    // Esc closes the window; opened again it reads again and what was typed is gone.
+    screen.act(A::Settings(S::Identity(I::Name("typed".to_owned()))));
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.app.settings_box.open);
+    screen.act(A::Settings(S::Open));
+    let form = &screen.app.identity;
+    assert_eq!(form.text(IdentityKey::Name), "Ada", "the repo's own again");
+}
+
+/// S65: a write that fails says why under the button and in the status bar, and the fields
+/// keep what was typed.
+#[test]
+fn a_git_identity_that_cannot_be_saved() {
+    use crate::identity::Action as I;
+    use crate::settings::Action as S;
+    use project_engine::{IdentityKey, IdentityScope};
+    let opener = identities(MemoryBackend::sample(), &[]);
+    opener.fail_identity_writes(IdentityKey::Name, "error: could not lock config file");
+    let (mut screen, _) = git_section(opener, Some(PATH));
+    screen.act(A::Settings(S::Identity(I::Scope(IdentityScope::Global))));
+    screen.act(A::Settings(S::Identity(I::Name("Grace Hopper".to_owned()))));
+    let painted = screen.frames(1);
+    let painted = screen.click_on(&painted, "Save", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "Name and email not saved:",
+            "could not lock config file",
+            "Grace Hopper",
+        ],
+    );
+    assert!(screen.tab().error.contains("could not lock config file"));
+    let form = &screen.app.identity;
+    assert_eq!(form.text(IdentityKey::Name), "Grace Hopper");
+    assert!(form.can_save(), "it can be tried again");
+    assert_eq!(
+        form.identity().unwrap().global.name.as_deref(),
+        Some("A. L.")
+    );
+}
+
+/// S65: without a repo there is no "this repository": only the values for all repositories.
+#[test]
+fn the_git_section_without_a_repo() {
+    use project_engine::IdentityScope;
+    let mut opener = MemoryOpener::new();
+    opener.set_identity_env("EMAIL", "env@example.com");
+    opener.insert(PATH, MemoryBackend::sample());
+    let (mut screen, painted) = git_section(opener, None);
+    assert_shows(
+        &painted,
+        &[
+            "What git uses",
+            "not set",
+            "Your name",
+            "you@example.com",
+            "No email is configured: git takes it from the EMAIL environment variable.",
+        ],
+    );
+    let local = |p: &Painted| p.text.contains("Only for this repository");
+    assert!(!painted.iter().any(local), "no repo to choose");
+    assert_eq!(screen.app.identity.scope(), IdentityScope::Global);
+    // The frames that follow send nothing: the values were read once.
+    screen.frames(5);
+    assert!(!screen.tab().executor.is_busy());
+    assert!(!screen.app.identity.is_reading());
+}
+
+/// S65: a commit that git refuses for a missing identity offers "Set name and email…" under
+/// the message box; the settings open on "Git" with the keyboard in the name, Enter saves,
+/// and the commit box is as it was: the message kept, the staged files untouched, no commit.
+#[test]
+fn a_commit_without_an_identity_offers_the_settings() {
+    use crate::commit;
+    use project_engine::IdentityKey;
+    let mut repo = MemoryBackend::sample();
+    repo.clear_identity();
+    let mut screen = Screen::open(repo);
+    let head = screen.repo().head.target();
+    screen.act(A::SelectWorktree);
+    fn draft(screen: &mut Screen) -> &mut commit::CommitDraft {
+        &mut screen.app.tabs[0].repo.as_mut().unwrap().commit.draft
+    }
+    draft(&mut screen).subject = "Fix the guide".to_owned();
+    let painted = screen.shows(
+        A::Commit(commit::Action::Commit),
+        &[
+            "Git has no name or email for you, so it did not create the commit.",
+            "Please tell me who you are",
+            "Set name and email…",
+            "Staged (2)",
+        ],
+    );
+    assert!(screen.repo().commit.error().is_some_and(|e| e.identity));
+
+    let painted = screen.click_on(&painted, "Set name and email…", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "Settings",
+            "Name and email of your commits",
+            "For all repositories",
+        ],
+    );
+    assert!(screen.app.settings_box.open);
+    // The keyboard is in the name: typing goes there, Tab to the email, Enter saves.
+    screen.frame(typed("Grace"));
+    screen.key(egui::Key::Tab, egui::Modifiers::NONE);
+    screen.frame(typed("grace@example.com"));
+    screen.frames(2);
+    let form = &screen.app.identity;
+    let texts = (form.text(IdentityKey::Name), form.text(IdentityKey::Email));
+    assert_eq!(texts, ("Grace", "grace@example.com"));
+    assert_eq!(
+        draft(&mut screen).subject,
+        "Fix the guide",
+        "not typed over"
+    );
+    let painted = screen.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_shows(
+        &painted,
+        &["Name and email saved for all repositories. Before: name not set, email not set."],
+    );
+    assert!(
+        screen.app.settings_box.open,
+        "Enter saved, it did not close"
+    );
+
+    // Closed: the commit box as it was, without the error; nothing was committed.
+    let painted = screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.app.settings_box.open);
+    assert_shows(&painted, &["Fix the guide", "Staged (2)"]);
+    assert!(!painted.iter().any(|p| p.text == "Set name and email…"));
+    assert!(screen.repo().commit.error().is_none());
+    assert_eq!(screen.repo().head.target(), head, "no commit on its own");
+    // Now the same commit goes through.
+    screen.act(A::Commit(commit::Action::Commit));
+    assert_ne!(screen.repo().head.target(), head);
+    assert_eq!(draft(&mut screen).subject, "");
+}
+
+/// S65: a merge stopped by a missing identity offers the settings in its failure dialog (the
+/// default button), which closes; the commands whose error stays elsewhere get a dialog too.
+#[test]
+fn a_failure_for_a_missing_identity_opens_the_settings() {
+    use crate::failure::Source;
+    use crate::merge::Action as M;
+    // `main` and `other` have diverged, and only `other` changed `a.txt`: a merge commit.
+    let mut repo = diverging();
+    repo.set_changes(oid(2), Vec::new());
+    repo.clear_identity();
+    let mut screen = Screen::open(repo);
+    let painted = screen.shows(
+        A::Merge(M::Merge {
+            rev: "other".to_owned(),
+            what: "other".to_owned(),
+        }),
+        &[
+            "Merge failed",
+            "failed: git has no name or email for you, so it could not create the commit.",
+            "Please tell me who you are",
+            "Set name and email…",
+            "Close",
+        ],
+    );
+    let failure = screen
+        .repo()
+        .failure()
+        .map(|(source, f)| (source, f.identity));
+    assert_eq!(
+        failure,
+        Some((Source::Merge, true)),
+        "one dialog, the merge's own"
+    );
+    let painted = screen.click_on(&painted, "Set name and email…", Primary);
+    assert_shows(&painted, &["Name and email of your commits"]);
+    assert!(screen.repo().failure().is_none(), "the failure closed");
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.app.settings_box.open);
+
+    // The "Continue" of an operation, a tag, a stash: their own dialog over what is open,
+    // Enter on its default button.
+    let generation = screen.tab().generation;
+    let git = "Committer identity unknown\n\n*** Please tell me who you are.";
+    screen.app.tabs[0].offer_identity(generation, Some(git.to_owned()));
+    screen.shows_frames(&[
+        "Git needs your name and email",
+        "it could not create the commit",
+        "Please tell me who you are",
+        "Set name and email…",
+    ]);
+    let painted = screen.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_shows(&painted, &["Name and email of your commits"]);
+    assert!(screen.app.settings_box.open && screen.repo().failure().is_none());
+}
+
+#[path = "diff_options_tests.rs"]
+mod diff_options;
+
+#[path = "bisect_view_tests.rs"]
+mod bisect_view;
+
+/// The colour the last frame painted `text` in: the first section of a text shape whose text
+/// is exactly it.
+fn colour_of(screen: &Screen, text: &str) -> Option<egui::Color32> {
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+            egui::Shape::Text(shape) => {
+                let job = &shape.galley.job;
+                job.sections
+                    .iter()
+                    .find(|s| job.text.get(s.byte_range.start.0..s.byte_range.end.0) == Some(text))
+                    .map(|s| s.format.color)
+            }
+            _ => None,
+        }
+    }
+    screen.picture.iter().find_map(|c| find(&c.shape, text))
+}
+
+/// S67: the code of a diff (unified and side by side) and of a blame is coloured by the
+/// language of the file name, once the job has run; "Colour the code in diffs" off, it is
+/// plain again.
+#[test]
+fn diff_and_blame_code_is_coloured_unless_turned_off() {
+    use crate::file::{Action as F, Mode};
+    use crate::syntax::Class;
+    let mut screen = sample();
+    let dark = screen.ctx.global_style().visuals.dark_mode;
+    let text = screen.ctx.global_style().visuals.text_color();
+    let comment = crate::theme::code(Class::Comment, dark);
+    screen.act(A::Select(0));
+    let commit = DiffTarget::commit(oid(12), "src/bin/app.rs".into());
+    screen.shows(
+        A::Diff(crate::diff::Action::Open(commit)),
+        &["// last change: commit 12"],
+    );
+    assert_eq!(
+        colour_of(&screen, "// last change: commit 12"),
+        Some(comment)
+    );
+    screen.app.settings.diff_split = true;
+    screen.frames(2);
+    assert_eq!(
+        colour_of(&screen, "// last change: commit 12"),
+        Some(comment)
+    );
+    screen.app.settings.colour_code = false;
+    screen.frames(2);
+    assert_eq!(colour_of(&screen, "// last change: commit 12"), Some(text));
+    screen.app.settings.diff_split = false;
+    screen.act(A::Diff(crate::diff::Action::Close));
+
+    // Off, nothing is coloured: the blame opens plain and is coloured when turned on.
+    screen.shows(
+        A::File(F::Open {
+            path: "README.md".into(),
+            rev: None,
+            mode: Mode::Blame,
+        }),
+        &["# README"],
+    );
+    assert_eq!(colour_of(&screen, "# README"), Some(text));
+    screen.app.settings.colour_code = true;
+    screen.frames(2);
+    let keyword = crate::theme::code(Class::Keyword, dark);
+    assert_eq!(colour_of(&screen, "# README"), Some(keyword));
+}
+
+/// S67: the "Colour the code in diffs" checkbox of Settings → General changes the setting.
+#[test]
+fn the_colour_code_setting_is_in_general() {
+    let mut screen = sample();
+    let painted = screen.act(A::Settings(settings::Action::Open));
+    assert_shows(&painted, &["Colour the code in diffs"]);
+    screen.click_on(&painted, "Colour the code in diffs", Primary);
+    assert!(!screen.app.settings.colour_code);
+}
+
+/// The jobs run on threads, as on the desktop: a frame does not wait for them.
+struct Threads;
+
+impl Platform for Threads {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+    fn pick_folder(&self, on_done: project_engine::OnPicked) {
+        on_done(Ok(None));
+    }
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+        drop(std::thread::spawn(job));
+    }
+}
+
+/// S67 frame budget, on the 10 000-line diffs of Q41 (run in release:
+/// `cargo test --release -p project-ui frame_budget -- --ignored --nocapture`). The diff is
+/// put in the view as its job would, then the view scrolls a page per frame, unified and side
+/// by side, while the colours are computed on a thread and after: every frame is timed.
+#[test]
+#[ignore = "a measure: run in release"]
+fn frame_budget_of_coloured_10_000_line_diffs() {
+    use crate::diff::{DiffDoc, DiffState};
+    use project_domain::{ByteText, Diff, FileDiff, Hunk, Line, LineKind};
+    use std::time::{Duration, Instant};
+
+    let code = |i: usize, side: &str| {
+        format!("    let value_{i} = compute(&input[{i}], \"{side} {i}\", 0x{i:x}); // step {i}")
+    };
+    let words = |i: usize, side: &str| {
+        (0..390)
+            .map(|w| format!("w{}", (w * 7 + i) % 97))
+            .collect::<Vec<_>>()
+            .join(" ")
+            + side
+    };
+    type Text<'a> = &'a dyn Fn(usize, &str) -> String;
+    let cases: [(&str, Text<'_>); 2] = [
+        ("10 000 pairs of code lines", &code),
+        ("10 000 pairs of long lines (~390 words)", &words),
+    ];
+    for (name, text) in cases {
+        let mut lines = Vec::new();
+        for i in 0..10_000u32 {
+            let n = i as usize;
+            lines.push(Line {
+                kind: LineKind::Removed,
+                old_line: Some(i + 1),
+                new_line: None,
+                content: ByteText::from(text(n, "old").as_str()),
+                no_newline: false,
+            });
+        }
+        for i in 0..10_000u32 {
+            let n = i as usize;
+            lines.push(Line {
+                kind: LineKind::Added,
+                old_line: None,
+                new_line: Some(i + 1),
+                content: ByteText::from(text(n, "new").as_str()),
+                no_newline: false,
+            });
+        }
+        let path: RepoPath = "src/big.rs".into();
+        let file = FileDiff {
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_count: 10_000,
+                new_start: 1,
+                new_count: 10_000,
+                section: ByteText::from(""),
+                lines,
+            }],
+            old_path: path.clone(),
+            new_path: path.clone(),
+            change: Change::Modified,
+            similarity: None,
+            old_mode: Some(0o100644),
+            new_mode: Some(0o100644),
+            old_oid: Some(oid(1)),
+            new_oid: Some(oid(2)),
+            binary: false,
+        };
+        let built = Instant::now();
+        let doc = DiffDoc::new(Diff { files: vec![file] }, &path);
+        let build = built.elapsed();
+
+        let mut opener = MemoryOpener::new();
+        opener.insert(PATH, MemoryBackend::sample());
+        let mut screen = Screen::on(Arc::new(Threads), opener, Some(PATH));
+        let start = Instant::now();
+        while screen.tab().repo.is_none() && start.elapsed() < Duration::from_secs(10) {
+            screen.frames(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        screen.frames(3);
+        for split in [false, true] {
+            screen.app.settings.diff_split = split;
+            let target = DiffTarget::commit(oid(12), path.clone());
+            let tab = &mut screen.app.tabs[screen.app.active];
+            let diff: &mut DiffState = &mut tab.repo.as_mut().unwrap().diff;
+            let seq = diff.open(target).unwrap();
+            assert!(diff.receive(seq, Ok(doc.clone())));
+            let colours = doc.colours()[0].clone();
+            let mut while_colouring = Vec::new();
+            let mut after = Vec::new();
+            let page = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Page,
+                delta: egui::vec2(0.0, -1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let started = Instant::now();
+            // Each side's lines, the context ones twice: here there are none.
+            let bytes: usize = doc.diff.files[0].hunks[0]
+                .lines
+                .iter()
+                .map(|l| l.content.as_bytes().len())
+                .sum();
+            let has_job = bytes <= crate::syntax::MAX_TEXT_BYTES;
+            for frame in 0.. {
+                let ready = colours.is_ready();
+                let events = vec![
+                    egui::Event::PointerMoved(egui::pos2(900.0, 400.0)),
+                    page.clone(),
+                ];
+                let t = Instant::now();
+                screen.frame(events);
+                let took = t.elapsed();
+                if ready {
+                    after.push(took)
+                } else {
+                    while_colouring.push(took)
+                }
+                let waited = started.elapsed() > Duration::from_secs(120);
+                let enough = if has_job {
+                    ready && after.len() >= 100
+                } else {
+                    frame >= 200
+                };
+                if enough || waited {
+                    break;
+                }
+                // About 60 frames a second, as a window would ask for them while scrolling.
+                std::thread::sleep(Duration::from_millis(16).saturating_sub(took));
+            }
+            let coloured_in = colours.is_ready().then(|| started.elapsed());
+            let stats = |v: &mut Vec<Duration>| {
+                v.sort();
+                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+                match (v.first(), v.last()) {
+                    (Some(_), Some(max)) => format!(
+                        "{} frames, median {:.2} ms, max {:.2} ms",
+                        v.len(),
+                        ms(v[v.len() / 2]),
+                        ms(*max)
+                    ),
+                    _ => "no frames".to_owned(),
+                }
+            };
+            let max = while_colouring
+                .iter()
+                .chain(&after)
+                .max()
+                .copied()
+                .unwrap_or_default();
+            println!(
+                "{name}, {}: build {:.0} ms; while colouring: {}; after: {}; coloured: {}",
+                if split { "side by side" } else { "unified" },
+                build.as_secs_f64() * 1000.0,
+                stats(&mut while_colouring),
+                stats(&mut after),
+                coloured_in.map_or(
+                    if has_job {
+                        "not yet"
+                    } else {
+                        "plain (over the limits)"
+                    }
+                    .to_owned(),
+                    |d| format!("after {:.0} ms", d.as_secs_f64() * 1000.0)
+                ),
+            );
+            if !cfg!(debug_assertions) {
+                assert!(
+                    max < Duration::from_millis(16),
+                    "{name}: a frame took {max:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_backups_view_deletes_by_age_only_what_it_listed() {
+    use crate::backup::Action as B;
+    let mut screen = sample();
+    // An index backup (old: no date in memory) and a discard one (the journal keeps it).
+    let tab = &mut screen.app.tabs[0];
+    tab.executor
+        .submit("index.stage", serde_json::json!({ "paths": ["README.md"] }));
+    tab.executor.submit(
+        "worktree.discard",
+        serde_json::json!({ "paths": ["src/lib.rs"], "confirm": true }),
+    );
+    screen.frames(2);
+    screen.act(A::Backup(B::Open));
+    screen.shows(
+        A::Backup(B::DeleteOld),
+        &[
+            "Delete the backups older than 30 days?",
+            "refs/project/backup/index-1",
+        ],
+    );
+    // The dialog keeps the list the engine gave and sends it back with `confirm`.
+    match screen.repo().backups.dialog() {
+        Some(crate::backup::Dialog::Delete {
+            target: crate::backup::Target::Old(Some(list)),
+            ..
+        }) => {
+            let names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+            assert_eq!(names, ["refs/project/backup/index-1"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let painted = screen.act(A::Backup(B::ConfirmDelete));
+    assert_shows(&painted, &["1 backup deleted"]);
+    let left = screen.repo().backups.list().unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].name.contains("discard"));
+}
+
+/// The status bar's message of the tab.
+fn status_line(screen: &Screen) -> String {
+    format!("{} | {}", &*screen.tab().notice, screen.tab().error)
+}
+
+#[test]
+fn the_backups_view_lists_recovers_and_deletes() {
+    use crate::backup::Action as B;
+    let mut screen = sample();
+    // Two backups, as the engine's own test: the staged versions of README.md (no commit in
+    // memory) and the discarded changes of src/lib.rs (stash-like, named by the journal).
+    let tab = &mut screen.app.tabs[0];
+    tab.executor
+        .submit("index.stage", serde_json::json!({ "paths": ["README.md"] }));
+    tab.executor.submit(
+        "worktree.discard",
+        serde_json::json!({ "paths": ["src/lib.rs"], "confirm": true }),
+    );
+    let painted = screen.frames(2);
+
+    // File → "Backups…": the list in place of the graph, newest first.
+    let painted = screen.click_on(&painted, "File", Primary);
+    let painted = screen.click_on(&painted, "Backups…", Primary);
+    assert!(screen.repo().backups.is_open());
+    assert_shows(
+        &painted,
+        &[
+            "Backups",
+            "2 backups",
+            "Discarded changes",
+            "Staged versions",
+            "Undo may need it",
+            "can be applied",
+            "Delete those older than 30 days… (1)",
+            "Select a backup to see what it holds",
+        ],
+    );
+
+    // The discard: stash-like and named by the journal.
+    let painted = screen.click_on(&painted, "Discarded changes", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "The changes dropped by “Discard”",
+            "refs/project/backup/discard-1",
+            "Only this backup keeps its commit.",
+            "Undo or Redo may still need it",
+            "Create a branch here…",
+            "Apply to the working tree…",
+            "Delete…",
+        ],
+    );
+    // Delete… is off: the journal names it.
+    assert!(screen.repo().backups.delete_blocked().is_some());
+    screen.shows(
+        A::Backup(B::Apply),
+        &[
+            "Apply this backup to the working tree?",
+            "Also restore the staged changes",
+            "Apply",
+        ],
+    );
+    screen.act(A::Backup(B::ConfirmApply));
+    assert!(!screen.repo().backups.modal_open());
+    let status = status_line(&screen);
+    assert!(status.contains("Backup "), "{status}");
+
+    // "Create a branch here…": the branch dialog at the backup's id, a name proposed (the
+    // `MemoryBackend` keeps the discard's commit apart: it cannot create the branch).
+    screen.shows(
+        A::Backup(B::NewBranch),
+        &[
+            "The branch starts at commit 422a5fa (Discarded changes).",
+            "recovered-422a5fa",
+        ],
+    );
+    let painted = screen.act(A::Branch(crate::branch::Action::CloseDialog));
+    assert!(screen.repo().backups.is_open());
+
+    // The staged versions: not stash-like, no Apply; Delete asks with the engine's text.
+    let painted = screen.click_on(&painted, "Staged versions", Primary);
+    assert!(
+        !painted
+            .iter()
+            .any(|p| p.text == "Apply to the working tree…")
+    );
+    screen.shows(
+        A::Backup(B::Delete),
+        &[
+            "Delete this backup for good?",
+            "What happens:",
+            "deletes 1 backup for good",
+            "Cancel",
+        ],
+    );
+    screen.act(A::Backup(B::CloseDialog));
+
+    // Older than 30 days: the index backup (no date) goes, the journal's is kept.
+    screen.shows(
+        A::Backup(B::DeleteOld),
+        &[
+            "Delete the backups older than 30 days?",
+            "1 kept because the operation journal or the operation in progress names them",
+        ],
+    );
+    screen.act(A::Backup(B::CloseDialog));
+
+    // A backup moved since it was listed: the engine's refusal, and the list read again.
+    let repo = screen.app.tabs[0].repo.as_mut().unwrap();
+    let list = repo.backups.list_mut().unwrap();
+    let index = list.iter_mut().find(|b| b.name.contains("index")).unwrap();
+    index.id = oid(77);
+    screen.shows(
+        A::Backup(B::Delete),
+        &["Nothing deleted", "changed since it was listed", "Close"],
+    );
+    screen.act(A::Backup(B::CloseDialog));
+    let index = screen.repo().backups.list().unwrap();
+    assert!(
+        index.iter().all(|b| b.id != oid(77)),
+        "the list is read again"
+    );
+
+    // Deleted for good: the list comes back with the result.
+    screen.act(A::Backup(B::Delete));
+    let painted = screen.act(A::Backup(B::ConfirmDelete));
+    assert_shows(&painted, &["1 backup", "1 backup deleted"]);
+    assert_eq!(screen.repo().backups.list().unwrap().len(), 1);
+
+    // Esc goes back to the graph.
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.repo().backups.is_open());
+}
+
+/// The sample with a commit on `main` that adds a folder, a binary file and a text file larger
+/// than what `file.show` reads (S69).
+fn with_files() -> MemoryBackend {
+    use project_engine::GitRead;
+    let mut repo = MemoryBackend::sample();
+    let head = repo.head().unwrap().target().unwrap();
+    let added = |path: &str, blob: Oid| ChangedFile {
+        path: RepoPath::from(path),
+        change: Change::Added,
+        original: None,
+        score: None,
+        old_mode: 0,
+        new_mode: 0o100644,
+        old_oid: Oid::from_bytes([0; Oid::LEN]),
+        new_oid: blob,
+    };
+    repo.set_blob(oid(901), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec());
+    let line = "the same line of a large text file, again and again\n";
+    repo.set_blob(oid(902), line.repeat(1_600_000 / line.len() + 1));
+    repo.insert_commit(Commit {
+        id: oid(900),
+        parents: vec![head],
+        author: sig(900),
+        committer: sig(900),
+        summary: "Add the assets".into(),
+        body: String::new(),
+    });
+    repo.set_changes(
+        oid(900),
+        vec![
+            added("assets/logo.png", oid(901)),
+            added("assets/big.txt", oid(902)),
+        ],
+    );
+    repo.set_branch("main", oid(900));
+    repo
+}
+
+#[test]
+fn the_commit_menu_browses_the_files_of_a_commit_and_opens_them_read_only() {
+    use crate::file::{Action as F, Mode};
+    use crate::tree::Action as T;
+    let mut screen = Screen::open(with_files());
+    let painted = screen.act(A::Select(0));
+    // The row of the list (the details panel has the same summary as its title).
+    let row = painted
+        .iter()
+        .rfind(|p| p.text == "Add the assets")
+        .unwrap()
+        .pos;
+    let menu = screen.click(row + egui::vec2(4.0, 6.0), Secondary);
+    let painted = screen.click_on(&menu, "Browse the files of this commit", Primary);
+    assert_eq!(screen.repo().tree.browse().map(|b| b.rev), Some(oid(900)));
+    // Folders first, then the files; the folders are not read yet.
+    assert_shows(
+        &painted,
+        &[
+            "Changed files",
+            "All files",
+            "assets",
+            "src",
+            "README.md",
+            "Cargo.toml",
+        ],
+    );
+    assert!(!painted.iter().any(|p| p.text == "logo.png"));
+
+    // A folder opens in place.
+    let painted = screen.click_on(&painted, "assets", Primary);
+    assert_shows(&painted, &["big.txt", "logo.png", "16 bytes", "1.5 MB"]);
+    let painted = screen.click_on(&painted, "src", Primary);
+    assert_shows(&painted, &["bin", "lib.rs", "panel.rs"]);
+
+    // A binary file: the notice, no text.
+    let painted = screen.click_on(&painted, "logo.png", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "assets/logo.png",
+            "read-only",
+            "Binary file (16 bytes): not shown",
+        ],
+    );
+    // A text file larger than 1 MiB: its start, and the notice.
+    let painted = screen.click_on(&painted, "big.txt", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "Truncated at 1.0 MB: only the start of the file (1.5 MB in all) is shown",
+            "the same line of a large text file",
+        ],
+    );
+    // A text file: its lines with their numbers, Blame and History on it.
+    let painted = screen.click_on(&painted, "README.md", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "README.md",
+            "at commit",
+            "Project documentation.",
+            "Blame",
+            "File history",
+            "Restore this version…",
+        ],
+    );
+    let painted = screen.click_on(&painted, "Blame", Primary);
+    assert_eq!(
+        screen.repo().file.view().map(|v| (v.mode, v.rev)),
+        Some((Mode::Blame, Some(oid(900))))
+    );
+    assert_shows(&painted, &["Project documentation."]);
+    // Closing the blame goes back to the file.
+    screen.shows(A::File(F::Close), &["at commit", "Project documentation."]);
+    let painted = screen.frames(1);
+    screen.click_on(&painted, "File history", Primary);
+    assert_eq!(
+        screen.repo().file.view().map(|v| v.mode),
+        Some(Mode::History)
+    );
+    screen.act(A::File(F::Close));
+
+    // Esc closes the file, the tree stays; "Changed files" goes back to the list.
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(screen.repo().tree.file().is_none());
+    let painted = screen.frames(2);
+    assert!(screen.repo().tree.browse().is_some());
+    let painted = screen.click_on(&painted, "Changed files", Primary);
+    assert!(screen.repo().tree.browse().is_none());
+    assert_shows(&painted, &["2 files changed"]);
+    // Browsing again from the switch, then another commit: the tree closes.
+    screen.act(A::Tree(T::Browse(oid(900))));
+    assert!(screen.repo().tree.browse().is_some());
+    screen.act(A::Select(1));
+    assert!(screen.repo().tree.browse().is_none());
+}
+
+#[test]
+fn a_file_is_restored_as_in_a_commit_or_before_it_after_the_confirmation() {
+    use crate::restore::{Action as R, before_version, this_version};
+    let mut screen = sample();
+    let lib = RepoPath::from("src/lib.rs");
+    let head = screen.repo().head.target().unwrap();
+    // The menu of a file the commit added: both entries, the one before it off.
+    let painted = screen.act(A::Select(0));
+    let row = painted
+        .iter()
+        .find(|p| p.text.contains("panel.rs"))
+        .expect("panel.rs in the changed files")
+        .clone();
+    let menu = screen.click(row.pos + egui::vec2(4.0, 6.0), Secondary);
+    assert_shows(
+        &menu,
+        &[
+            "Restore this version…",
+            "Restore the version before this commit…",
+        ],
+    );
+    screen.click_on(&menu, "Restore the version before this commit…", Primary);
+    assert!(
+        screen.repo().restore.dialog().is_none(),
+        "off: nothing asked"
+    );
+    screen.click(ELSEWHERE, Primary);
+
+    // This version, over local changes: the engine's text says a backup is saved first.
+    let target = this_version(head, &lib, Change::Modified, false).unwrap();
+    screen.shows(
+        A::Restore(R::Start(target)),
+        &[
+            "Restore src/lib.rs as it is in commit",
+            "local changes will first be saved in a backup",
+            "The index does not change",
+            "Restore",
+            "Cancel",
+        ],
+    );
+    // Cancel has the focus: Enter does not restore.
+    screen.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(screen.repo().restore.dialog().is_none());
+    assert!(screen.repo().stage.unstaged.iter().any(|i| i.path == lib));
+    let target = this_version(head, &lib, Change::Modified, false).unwrap();
+    screen.act(A::Restore(R::Start(target)));
+    screen.act(A::Restore(R::Confirm));
+    let status = status_line(&screen);
+    assert!(
+        status.contains("src/lib.rs restored as it is in commit"),
+        "{status}"
+    );
+    assert!(status.contains("refs/project/backup/discard-1"), "{status}");
+    assert!(!screen.repo().stage.unstaged.iter().any(|i| i.path == lib));
+
+    // The version before the commit, over a clean file: nothing to save.
+    let parent = screen
+        .repo()
+        .head_commit()
+        .unwrap()
+        .parents
+        .first()
+        .copied();
+    let target = before_version(head, parent, &lib, None, Change::Modified, false).unwrap();
+    screen.shows(
+        A::Restore(R::Start(target)),
+        &["as it was before commit", "nothing is lost"],
+    );
+    screen.act(A::Restore(R::Confirm));
+    let status = status_line(&screen);
+    assert!(
+        status.contains("restored as it was before commit"),
+        "{status}"
+    );
+    assert!(!status.contains("Backup"), "{status}");
+
+    // A path that is not in the commit: the engine's refusal, in the dialog.
+    let target = this_version(head, &RepoPath::from("nope.txt"), Change::Modified, false).unwrap();
+    screen.shows(
+        A::Restore(R::Start(target)),
+        &["Nothing written:", "does not exist in commit", "Close"],
+    );
+    screen.act(A::Restore(R::Cancel));
+    assert!(!screen.repo().modal_open());
+
+    // In the history of a file too.
+    screen.act(A::File(crate::file::Action::Open {
+        path: lib,
+        rev: None,
+        mode: crate::file::Mode::History,
+    }));
+    let painted = screen.frames(2);
+    // The entry of the history (the details panel has the same summary as its title).
+    let entry = painted
+        .iter()
+        .rfind(|p| p.text == "Commit panel")
+        .unwrap()
+        .pos;
+    let menu = screen.click(entry + egui::vec2(4.0, 6.0), Secondary);
+    assert_shows(
+        &menu,
+        &[
+            "Restore this version…",
+            "Restore the version before this commit…",
+        ],
+    );
+}
+
+/// The sample after commands run from the terminal: `main` went back to the tag, got commit 12
+/// and was reset to 11 (`git reset --hard HEAD~1`), so commit 12 is held by no ref; and
+/// `feature/graph` went to 8 and back.
+fn reflog_sample() -> MemoryBackend {
+    let mut repo = MemoryBackend::sample();
+    repo.move_branch_outside("main", oid(10), "reset: moving to v0.1.0");
+    repo.move_branch_outside("main", oid(12), "commit: Commit panel");
+    repo.move_branch_outside("main", oid(11), "reset: moving to HEAD~1");
+    repo.move_branch_outside("feature/graph", oid(8), "reset: moving to HEAD~1");
+    repo.move_branch_outside("feature/graph", oid(9), "pull: Fast-forward");
+    repo
+}
+
+#[test]
+fn the_reflog_view_lists_and_recovers_a_lost_commit() {
+    use crate::reflog::Action as R;
+    let mut screen = Screen::open(reflog_sample());
+    let painted = screen.frames(1);
+
+    // View → "Reflog…": HEAD's, in place of the graph, newest first.
+    let painted = screen.click_on(&painted, "View", Primary);
+    let painted = screen.click_on(&painted, "Reflog…", Primary);
+    assert!(screen.repo().reflog.is_open());
+    assert_shows(
+        &painted,
+        &[
+            "Reflog of HEAD",
+            "3 entries",
+            "reset: moving to HEAD~1",
+            "commit: Commit panel",
+            "HEAD@{1}",
+            "not on any branch",
+            "Select an entry to see its commit",
+        ],
+    );
+    // Only commit 12 is on no ref.
+    let entries = screen.repo().reflog.entries().unwrap();
+    let off: Vec<Oid> = entries
+        .iter()
+        .filter(|e| !e.on_a_ref)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(off, [oid(12)]);
+
+    // The lost commit: its details, files and the three ways back.
+    let painted = screen.click_on(&painted, "commit: Commit panel", Primary);
+    assert_shows(
+        &painted,
+        &[
+            "HEAD@{1}",
+            "No branch holds this commit any more",
+            "Commit panel",
+            "Create a branch here…",
+            "Check out this commit…",
+            "Reset “main” to here…",
+        ],
+    );
+    assert_eq!(screen.repo().shown_commit(), Some(oid(12)));
+    // A file of the commit: the diff in the center, "< Reflog" goes back.
+    let path = match screen.repo().details.shown() {
+        crate::details::Shown::Loaded(details) => details.files[0].path.clone(),
+        _ => panic!("the commit's details are not loaded"),
+    };
+    let painted = screen.act(A::Diff(crate::diff::Action::Open(DiffTarget::commit(
+        oid(12),
+        path,
+    ))));
+    assert_shows(&painted, &["< Reflog"]);
+    let painted = screen.click_on(&painted, "< Reflog", Primary);
+    assert!(screen.repo().reflog.is_open());
+    assert_shows(&painted, &["Reflog of HEAD"]);
+
+    // "Check out this commit…": the detached-HEAD confirmation of the graph's menu.
+    screen.shows(
+        A::Branch(crate::branch::Action::CheckoutCommit {
+            id: oid(12),
+            ask: true,
+        }),
+        &["Check out commit"],
+    );
+    screen.act(A::Branch(crate::branch::Action::CloseDialog));
+
+    // "Reset “main” to here…": the reset dialog, then the branch is back on 12.
+    let painted = screen.frames(1);
+    let painted = screen.click_on(&painted, "Reset “main” to here…", Primary);
+    assert_shows(&painted, &["Reset “main” to", "Reset (mixed)"]);
+    screen.act(A::Reset(crate::reset::Action::Submit));
+    assert_eq!(screen.repo().head.target(), Some(oid(12)));
+    // The list is read again: the reset is the newest entry, the selection follows commit 12.
+    let painted = screen.frames(2);
+    assert_shows(&painted, &["4 entries"]);
+    let entries = screen.repo().reflog.entries().unwrap();
+    assert!(entries[0].message.contains("reset"), "{:?}", entries[0]);
+    assert!(entries.iter().all(|e| e.on_a_ref));
+    let shown = screen.repo().reflog.shown().unwrap();
+    assert_eq!((shown.id, shown.index), (oid(12), 2));
+
+    // "Create a branch here…": the branch dialog at the entry's id, a name proposed.
+    screen.shows(
+        A::Reflog(R::NewBranch),
+        &["recovered-", "The branch starts at commit"],
+    );
+    screen.act(A::Branch(crate::branch::Action::CloseDialog));
+    assert!(screen.repo().reflog.is_open());
+
+    // Esc goes back to the graph.
+    screen.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!screen.repo().reflog.is_open());
+}
+
+#[test]
+fn a_branch_reflog_from_its_menu_and_the_empty_one() {
+    let mut repo = reflog_sample();
+    repo.set_branch("empty", oid(9));
+    let mut screen = Screen::open(repo);
+    let painted = screen.frames(1);
+    let menu = screen.click_on(&painted, "graph", Secondary);
+    let painted = screen.click_on(&menu, "Show reflog", Primary);
+    assert_eq!(
+        screen.repo().reflog.target(),
+        Some("refs/heads/feature/graph")
+    );
+    assert_shows(
+        &painted,
+        &["Reflog of feature/graph", "2 entries", "pull: Fast-forward"],
+    );
+    // Reset moves only the current branch: off here, with the reason.
+    let painted = screen.click_on(&painted, "pull: Fast-forward", Primary);
+    assert_shows(&painted, &["Reset “feature/graph” to here…"]);
+    let entry = screen.repo().reflog.shown().unwrap();
+    let in_operation = false;
+    let (_, blocked) = crate::reflog::reset_gate(
+        screen.repo().reflog.target(),
+        &screen.repo().head,
+        in_operation,
+    );
+    assert!(blocked.is_some(), "{entry:?}");
+
+    // A branch without a reflog (made in code): the empty message.
+    screen.shows(
+        A::Reflog(crate::reflog::Action::Open(Some(
+            "refs/heads/empty".to_owned(),
+        ))),
+        &["No entries: git keeps no reflog for empty."],
+    );
+}
+
+#[test]
+fn the_reflog_loads_more_entries() {
+    let mut repo = MemoryBackend::sample();
+    for n in 0..205u64 {
+        let target = if n % 2 == 0 { 11 } else { 12 };
+        repo.move_branch_outside("main", oid(target), &format!("reset: moving to {n}"));
+    }
+    let mut screen = Screen::open(repo);
+    screen.shows(
+        A::Reflog(crate::reflog::Action::Open(None)),
+        &["200 entries loaded, more below"],
+    );
+    assert!(screen.repo().reflog.has_more());
+    screen.shows(A::Reflog(crate::reflog::Action::More), &["205 entries"]);
+    let entries = screen.repo().reflog.entries().unwrap();
+    assert_eq!(entries.len(), 205);
+    assert_eq!(entries[204].index, 204);
+    assert!(!screen.repo().reflog.has_more());
 }

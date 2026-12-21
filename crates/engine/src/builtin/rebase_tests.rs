@@ -690,3 +690,60 @@ fn reread_error_fields() {
     let back: RebaseContinueResult = serde_json::from_value(out).unwrap();
     assert_eq!(back, result);
 }
+
+/// The names of `backup.delete`'s `deleted` or `kept`.
+fn names(list: &Value) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["ref"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_backup_of_a_stopped_rebase_is_in_operation_and_never_deleted() {
+    let (r, mut s, out) = conflicted();
+    let backup = out["backup"].as_str().unwrap().to_owned();
+    let listed = run(&r, &mut s, "backup.list", json!({}));
+    let entry = listed["backups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["ref"] == backup.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(entry["in_operation"], true, "{entry}");
+    assert_eq!(entry["in_journal"], false, "{entry}");
+    // By name: refused, nothing deleted.
+    let err = r
+        .run(
+            "backup.delete",
+            &mut s,
+            json!({ "refs": [{ "ref": backup, "id": entry["id"] }], "confirm": true }),
+        )
+        .unwrap_err();
+    match &err {
+        EngineError::NotAllowed(m) => assert_eq!(m.key(), "engine-backup-in-operation"),
+        other => panic!("{other:?}"),
+    }
+    // By age (the memory backup has the date of its commit, 2023: old): kept.
+    let out = run(&r, &mut s, "backup.delete", json!({ "older_than_days": 1 }));
+    assert_eq!(names(&out["deleted"]), Vec::<String>::new());
+    assert_eq!(names(&out["kept"]), std::slice::from_ref(&backup));
+    // The continue still finds it and puts it in the journal.
+    run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+    run(&r, &mut s, "rebase.continue", json!({}));
+    run(&r, &mut s, "index.stage", json!({ "paths": ["a.txt"] }));
+    let done = run(&r, &mut s, "rebase.continue", json!({}));
+    assert_eq!(done["backup"], backup.as_str());
+    let listed = run(&r, &mut s, "backup.list", json!({}));
+    let entry = listed["backups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["ref"] == backup.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(entry["in_operation"], false, "{entry}");
+    assert_eq!(entry["in_journal"], true, "{entry}");
+}

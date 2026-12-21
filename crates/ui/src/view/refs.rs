@@ -622,6 +622,18 @@ impl RefMenu<'_> {
             ui.ctx().copy_text(name.to_owned());
             ui.close();
         }
+        // The positions the branch took (S71): in place of the graph.
+        if matches!(info.kind, RefKind::LocalBranch | RefKind::RemoteBranch)
+            && ui
+                .button(tr!("refs-show-reflog"))
+                .on_hover_text(tr!("refs-show-reflog-hint", name = name))
+                .clicked()
+        {
+            actions.push(Action::Reflog(crate::reflog::Action::Open(Some(
+                info.name.clone(),
+            ))));
+            ui.close();
+        }
         let button = ui
             .add_enabled(can_write, egui::Button::new(tr!("refs-new-branch")))
             .on_hover_text(tr!("refs-new-branch-hint", id = info.target.short()))

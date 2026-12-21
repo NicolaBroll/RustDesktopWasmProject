@@ -125,6 +125,7 @@ impl MemoryBackend {
                     work.worktree_backups.push(WorktreeStash {
                         name: name.clone(),
                         stash,
+                        base: work.head_target(),
                         files: saved,
                     });
                     outcome.backup = Some(name);

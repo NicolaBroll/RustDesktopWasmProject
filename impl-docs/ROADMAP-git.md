@@ -1123,3 +1123,378 @@ file of its function in [git/](git/) before the code.
   manager, Remove… with confirmation), "New worktree from this branch…" in the branch menu and
   "+" in the section header (folder with Browse…, existing branch / new branch / detached commit;
   opened in a new tab).
+
+## Phase 9 — Reading diffs, recovery and investigation
+
+Analysis of 2026-11-19 (after 0.12.0), in order of usefulness over cost. Each command goes in the
+file of its function in [git/](git/) before the code. Not in this phase (to be analysed one by
+one): image preview, patches (`format-patch` / `am`), search in the content of the files
+(`git grep`), signature badges, external diff/merge tools, sparse checkout, hosting integration
+(pull requests, avatars), update check.
+
+### S65 — Git identity in the settings
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
+- **Status:** engine, backend, CLI and MCP done (`config.identity`, `config.set_identity`,
+  `EngineError::is_missing_identity`, docs in [git/config.md](git/config.md)), with the findings
+  of the first safety review fixed: `previous` is the written file's own value (`previous_all`
+  when a key had several), a key decided by an included file is refused before writing, the
+  no-repo calls are detached from the repo around the current directory, MCP never writes the
+  global file and takes `params` only as an object. UI done (`crates/ui/src/identity.rs`,
+  Settings → "Git"): name and email for all repositories or only for the open one, read when
+  the section is shown and written only by "Save" (`config.set_identity` with the fields that
+  changed, the replaced values in the status bar), where git takes each value from, the local
+  value that hides the global one, the environment variables that win; "Set name and email…"
+  under the commit box, in the failure dialog of merge / cherry-pick / revert / pull and, for
+  the commands whose error stays elsewhere ("Continue", rebase, stash, tag), in a failure
+  dialog of its own; tried on Xvfb with an empty `HOME`. The review of the engine fixes and of
+  the UI is still to do.
+- **Goal:** without `user.name` / `user.email` the first commit fails and the app can only show
+  git's output. Add:
+  - `config.identity {}` (`Read`): for `name` and `email` the effective value and where it comes
+    from: `{"name": {"value": string | null, "scope": "local" | "global" | "system" | "other" |
+    null}, "email": {...}, "local": {"name", "email"}, "global": {"name", "email"}}`
+    (`git config --show-scope`, git 2.26+; `other` = worktree, command line, an `include`d file
+    keeps the scope of the file that includes it). Environment overrides (`GIT_AUTHOR_*`,
+    `GIT_COMMITTER_*`, `EMAIL`) are listed in `"env": [names]` because they win over the
+    configuration.
+  - `config.set_identity {"scope": "local" | "global", "name"?: string, "email"?: string}`
+    (`Access::Write`): one `git config --local|--global` per given key; an empty string unsets the
+    key (`--unset-all`, absent is not an error); a key not given is not touched. Refused: NUL,
+    newline, `<` or `>` in a value, a name made only of the characters git strips, both keys
+    absent. `local` needs an open repo; `global` writes the user's global file (never `--system`,
+    never `--file`) and works like `repo.clone` without an open repo. Result: the same object as
+    `config.identity` plus `"previous": {"name", "email"}` (the values of that scope before the
+    write) and `"changed": bool`; equal values write nothing. Not in the journal (no ref moves):
+    the previous values are in the result and in the status message.
+  - Docs in a new `impl-docs/git/config.md`, examples in `impl-docs/git/cli.md`, README.
+  - UI: Settings → new "Git" section: name, email, "For all repositories" (global) / "Only for
+    this repository" (local, shown with a repo open; says when a local value hides the global
+    one), note when an environment variable overrides them. When `commit.create` (and the other
+    commands that create a commit: merge, revert, cherry-pick, rebase, stash, annotated tag) fails
+    because the identity is missing (git's "Please tell me who you are" / "empty ident"), the
+    failure shows "Set name and email…" which opens that section; after saving, the commit dialog
+    is as it was (message kept).
+- **Done when:** integration tests (nothing set, global only, local over global, set local, set
+  global with `HOME` in a temporary folder — never the real one — unset, same value, invalid
+  values, `include`d file, env override listed, git 2.30) and on the `MemoryBackend`; UI tests of
+  the section and of the failure → settings path; tried on Xvfb with an empty `HOME`;
+  `safety-reviewer` review; CI green.
+
+### S66 — Diff options: whitespace and context
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer` (the line commands change)
+- **Done:** engine, backend and CLI (`"whitespace"`/`"context"` on the four `diff.*`, `"options"`
+  and `"partial": false` in their results, `"context"` on the three line commands, which refuse a
+  diff with whitespace ignored; `DiffOptions`, `GitRead::diff_with`, `file_digest_at`; docs in
+  [git/reading.md](git/reading.md) "Diff options" and [git/stage.md](git/stage.md)). UI: the "⋯"
+  options menu of the diff bar (`diff_view.rs`), the two settings `diff_whitespace` and
+  `diff_context` (`settings.rs`, shared by every tab, the open diff read again when they change),
+  the "Whitespace ignored" mark and the hunk and line buttons disabled with the reason, driven by
+  the `partial` of the answer (`DiffDoc::partial`, `lines::Partial::WhitespaceIgnored`); the line
+  commands are sent with the context and the digest of the diff shown. Tests in
+  `crates/ui/src/diff_options_tests.rs`, `lines.rs`, `diff.rs`, `settings.rs`; tried on Xvfb at
+  1200x760 and 760x520, in English and Italian. `safety-reviewer` review of the line commands: nothing
+  blocking; from it, the reason `engine-lines-context-mismatch` when git places a change on other
+  lines without context (repeated lines) and two more integration tests.
+- **Goal:** a reindented file is unreadable and three lines of context are sometimes too few.
+  - `diff.worktree`, `diff.index`, `diff.commit`, `diff.range` get `"whitespace"?: "show"
+    (default) | "ignore_change" (`-b`) | "ignore_all" (`-w`)` and `"context"?: number (default 3,
+    0..=100000; the UI's "whole file" is the maximum)`. The result says which options made it
+    (`"options": {"whitespace", "context"}`).
+  - Partial staging/unstaging/discarding (`index.stage_lines`, `index.unstage_lines`,
+    `worktree.discard_lines`) work on the diff reread by the command: they get the same
+    `"context"?` (the digest is checked against the diff with that context; the patch applied is
+    equivalent whatever the context) and **refuse** a diff with whitespace ignored (the patch
+    would not describe the real change): `diff.*` with `whitespace != "show"` returns
+    `"partial": false` and no `digest`.
+  - Docs in `impl-docs/git/reading.md` and `impl-docs/git/stage.md`, `cli.md`, README.
+  - UI: an options menu in the diff header: "Ignore whitespace changes", "Ignore all
+    whitespace", context 3 / 10 / 25 / whole file; kept in the settings (per app, not per repo);
+    a visible mark in the header when whitespace is ignored, and the hunk/line buttons disabled
+    with the reason ("show whitespace to stage by line"). Side by side and unified both follow.
+- **Done when:** integration tests (indent-only change hidden by `-w` and by `-b`, context 0 and
+  whole file, stage/unstage/discard by line with context ≠ 3 give the same index as with 3,
+  line commands refused with whitespace ignored, CRLF file, git 2.30) and on the `MemoryBackend`;
+  UI tests of the menu, of the persistence and of the disabled buttons; `safety-reviewer` review;
+  CI green.
+
+### S67 — Syntax colouring in the diff
+- [x] **Agent:** `egui-ui`
+- **Done:** `syntect` 5.3 with `default-features = false`, features `default-syntaxes` and
+  `regex-fancy` (the Sublime grammars bundled in the crate, the pure-Rust `fancy-regex`: no
+  oniguruma, no C; no themes, YAML or plist). New crates: `syntect`, `fancy-regex`, `bit-set`,
+  `bit-vec` (MIT or MIT/Apache-2.0) and `bincode` 1.3.3 (MIT), which `syntect` always needs to
+  read its grammar dump and which has an "unmaintained" advisory (RUSTSEC-2025-0141, no
+  vulnerability): `cargo deny` needs a decision on it (not run here). Release binary 29.54 →
+  31.52 MB (stripped 21.76 → 23.29 MB, +1.5 MB); window on screen after 105 ms before and 99 ms
+  after (median of 9 on Xvfb): the grammars load in the first colouring job (1 ms, then each
+  grammar compiles its regexes on first use). `crates/ui/src/syntax.rs`: the language from the
+  file name (whole name, then extension), a synthetic theme that maps the scopes to six classes
+  (keyword, string, comment, constant, function, type) coloured by `theme::code` for each theme;
+  `Colours`, a slot filled line by line by a job (`Colours::job`, started by
+  `Tab::start_colouring` on the tab shown through `Executor::spawn_view_job`), rows plain until
+  their line is coloured, a frame asked every 100 ms, the job stops when its document is
+  dropped. Each side of a hunk is its own sequence from a fresh state (context lines keep the
+  new side's colours); blame and the three conflict panes one sequence each. Lines over 1 000
+  bytes and documents over 2 MiB stay plain. Settings → General "Colour the code in diffs"
+  (`colour_code`, on by default, also for saves from before). The dark word-diff tint went from
+  alpha 110 to 80 (text on a changed word was 3.9:1, now 4.7:1); `code_colours_read_on_the_diff_backgrounds`
+  checks every class at 4.5:1 on the panel, added and removed lines, blame bands and conflict
+  panes, and 3:1 on a changed word, in both themes. Frame budget
+  (`frame_budget_of_coloured_10_000_line_diffs`, ignored, release, a page scrolled per frame):
+  10 000 pairs of code lines max 11.6 ms while colouring (median 0.8 ms; coloured in ~6.5 s),
+  6 ms after; the 10 000 pairs of long lines of Q41 stay plain, max 10.3 ms. Speed: about
+  4 000 lines a second (`colouring_speed`). Screenshots `target/shots/s67-*.png`.
+- **Goal:** diffs are one colour per line kind. Colour the code by language (from the file name)
+  in the unified and side-by-side diff, in the blame and in the conflict editor's read-only
+  panes. Library chosen in the step after measuring (candidate: `syntect` with the pure-Rust
+  regex engine, no C dependency; binary size and start-up time measured before and after,
+  licences accepted by `cargo deny`). Rules: colouring never runs in the frame (background job
+  per file, rows shown plain until ready, as the word diff after Q-steps); each side is coloured
+  on its own sequence of lines (old lines and new lines), restarting at every hunk; files over a
+  size limit and lines over a length limit stay plain; added/removed backgrounds and the word
+  diff stay readable in both themes (contrast checked as in U65). Settings → General: "Colour
+  the code in diffs" (on by default).
+- **Done when:** unit tests (language from the name, a hunk coloured per side, limits, toggle);
+  no frame over budget on the 10 000-line diff of the Q-step benchmark; screenshots on Xvfb in
+  light and dark; CI green.
+
+### S68 — Backups: list, recover and clean up
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
+- **Goal:** `refs/project/backup/*` only grows and can be used only from the terminal. Add:
+  - `backup.list {}` (`Read`): `[{"ref", "id", "kind" (from the name: `amend`, `undo`, `redo`,
+    `index`, `pull`, `rebase`, `conflict`, `discard`, `worktree`, ...; unknown names → `other`),
+    "created" (the time in the name, otherwise the commit date), "subject", "held_elsewhere":
+    bool (reachable from a branch, a tag, a remote branch — not from a stash, another backup or
+    an index backup's parent: those are volatile, §7), "in_journal": bool}]`, newest first.
+  - `backup.delete {"refs": [string] | "older_than_days": number (>= 1), "confirm": true}`
+    (`Access::Write`): only refs under `refs/project/backup/`, each deleted with `update-ref -d
+    <ref> <expected id>` in one transaction. It is the one command that removes a backup instead
+    of saving one: `confirm` is always required, backups named by an entry of the session journal
+    (undo/redo still possible) are refused (`older_than_days` skips them and lists them in
+    `"kept"`), and the result lists every deleted ref with its id (the objects stay until git's
+    own gc, so the id still works for a while: said in the message, not promised).
+  - Recovering needs no new write command: `branch.create` at the backup's id, `commit.checkout`,
+    `diff.range`; index/discard/worktree backups (stash-like commits) are applied with
+    `stash.apply {"rev"}` if that command accepts a commit id, otherwise that parameter is added
+    here with the same rules as a stash.
+  - Docs in a new `impl-docs/git/backup.md` (and the §7 note about the "future cleanup"
+    updated), `cli.md`, README.
+  - UI: File menu → "Backups…": list (kind, date, subject, "already on a branch" badge), the
+    selected one shows its commit details and diff; "Create a branch here…", "Apply to the
+    working tree…" (stash-like kinds), "Delete…", "Delete those older than 30 days…" with the
+    count and the confirmation text saying what is lost for good.
+- **Done when:** integration tests (list of every kind the app creates, held elsewhere / only by
+  a stash, delete by name, by age, a ref outside the namespace refused, a ref moved since the
+  list refused, journal-referenced backup kept, git 2.30) and on the `MemoryBackend`; UI tests;
+  `safety-reviewer` review; CI green.
+- **Done:** engine (`fd1f8bc`): `backup.list` (`Read`, `needs_session`: it reads the journal)
+  gives `{ref, id, kind, created, subject, held_elsewhere, in_journal, stash_like}` newest first,
+  `kind` from the name (28 kinds + `other`), `created` from the name or the commit date;
+  `backup.delete` (`Write`, never journaled) takes `refs: [{ref, id}]` (the id seen in the list)
+  or `older_than_days >= 1`, always wants `confirm` (`ConfirmRequired` says how many go, which
+  hold commits found on no branch/tag/remote branch, how many are kept for the journal), refuses
+  journal-named backups by name and keeps them by age (`kept`), deletes in one `git update-ref
+  -z --stdin` transaction with the expected ids (moved or gone since listed → `NotAllowed`,
+  nothing deleted) and returns the list re-read; `stash.apply {"rev"}` applies a stash-shaped
+  backup with the stash rules (shape checked by the backend). Docs in `impl-docs/git/backup.md`,
+  `stash.md`, `cli.md`, README; integration tests in `crates/git/tests/backups.rs` (every kind
+  the app writes, held by branch/tag/remote vs stash only, by name, by age, outside the
+  namespace, moved since listed, journal-referenced, symbolic ref, refusing hook, apply by id,
+  non-stash shapes, odd names) and snapshot tests on the `MemoryBackend`. UI: File →
+  "Backups…" shows them in place of the graph (`crate::backup`, `view/backup_view.rs`): rows
+  with the kind on a badge (`tr!("backup-kind")`, a Fluent selector on the kind), subject, date
+  (relative or absolute as the commit list), short id and the marks "on a branch", "Undo may need
+  it" (reason on hover) and "can be applied"; Ctrl/Cmd+click selects more. The selected one
+  takes the right panel (what saved it, ref, id, date, whether only it keeps the commit, the
+  journal note) with its commit details and files, whose diff opens in the center ("< Backups"
+  goes back; Esc closes the diff, then the view). "Create a branch here…" opens the branch
+  dialog at the id (name `recovered-<id>`); "Apply to the working tree…" (stash-like only) a
+  dialog with "Also restore the staged changes", then `stash.apply {"rev"}` through the stash
+  code (same refusals and notices); "Delete…" (off with the reason for journal-named ones) and
+  "Delete those older than 30 days… (n)" run without `confirm` first and show the engine's
+  text in the red dialog (Cancel focused, click only), then `confirm: true`; a refusal (moved
+  since listed) is shown with "Nothing deleted" and the list is read again. The list is re-read
+  after every write while the view is open. Also: a refused stash apply/pop/drop no longer
+  re-reads the journal, whose answer cleared the message from the status bar. Tests: 7 unit
+  tests (`backup_tests.rs`) and the smoke test `the_backups_view_lists_recovers_and_deletes`;
+  checked on Xvfb at 1200x760 and 760x520, English and Italian (`target/shots/s68-*.png`).
+  `safety-reviewer` review: one blocker (the backup of a running rebase/squash merge was
+  deletable) fixed with `in_operation` (from the rebase and squash records: refused by name,
+  kept by age); also `older_than_days` + `confirm` now requires `expected`, the set the
+  confirmation listed (`ConfirmRequired.expected`, JSON; a different set → nothing deleted; the
+  UI sends back the list it showed), non-UTF-8 backup names skipped, an annotated tag's backup
+  counted as lost (tag object held only by a tag on it), the confirmation says only this
+  session's journal is checked; docs on gc pruning by object mtime. CLI and memory tests added.
+  Re-check: in-operation backups of linked worktrees too (records of every worktree, an
+  unreadable record fails list and delete).
+
+### S69 — Files at a revision: browse, view, restore
+- [x] **Agent:** `git-engine`, then `egui-ui`; `safety-reviewer`
+- **Goal:** a commit shows only what it changed; there is no way to see the whole tree at that
+  point or to get one old file back. Add:
+  - `repo.tree {"rev": string, "path"?: path (a folder; without: the root)}` (`Read`): the
+    entries of that folder, folders first: `{"name", "path", "kind": "file" | "dir" | "symlink" |
+    "submodule", "mode", "size"?}` (`ls-tree -z --long`; one level per call).
+  - `file.show {"rev": string, "path": path, "max_bytes"?: number (1 MiB)}` (`Read`): `{"path",
+    "rev", "size", "binary": bool, "truncated": bool, "text"?: string, "lfs_pointer"?: bool}`
+    (`cat-file`; no smudge filters, no LFS download).
+  - `file.restore {"path": path, "rev": string, "confirm": true}` (`Access::Write`): writes the
+    file as it was at `rev` in the **working tree only** (the index is not touched: the user
+    stages it; `git restore --source=<rev> --worktree`, with the checkout filters). If the file
+    has local changes or is untracked, they are saved first with the `worktree.discard` backup
+    (no backup → no write). A path that does not exist at `rev` is refused (deleting is
+    `worktree.discard`/`clean`); refused for a folder, a submodule, an unmerged path and during
+    an operation in progress. Not in the journal (no ref moves); the backup is in the result.
+  - Docs in `impl-docs/git/reading.md` (read commands) and `impl-docs/git/discard.md`
+    (`file.restore`), `cli.md`, README.
+  - UI: commit menu → "Browse the files of this commit": a tree in place of the changed-file
+    list (lazy folders), a file opens read-only with "Blame" and "History" (S34) on it; in the
+    commit's file list and in the file history, "Restore this version…" and "Restore the version
+    before this commit…" (`rev^`; disabled for an added file), with the confirmation saying
+    whether local changes will be saved in a backup.
+- **Done when:** integration tests (tree of the root and of a folder, symlink and submodule
+  entries, binary and truncated file, non-UTF-8 name, restore of a clean file, with local
+  changes → backup, of a file deleted since, a path absent at `rev` refused, CRLF/filters, git
+  2.30) and on the `MemoryBackend`; UI tests; `safety-reviewer` review; CI green.
+- **Done:** engine (`a2ec6f0`): `repo.tree` (`Read`, one folder level via `ls-tree -z --long`,
+  folders first, names as bytes), `file.show` (`Read`, the blob as stored via `cat-file`, 1 MiB by
+  default and 16 MiB at most read from git, `binary` by git's NUL check, `lossy` for non-UTF-8,
+  `lfs_pointer`) and `file.restore` (`Write`, worktree only, index untouched, checkout filters
+  applied; modified, untracked and ignored files and bytes git would
+  not write back saved first in `refs/project/backup/discard-...`, no backup no write; refused
+  for a path missing, a folder or a submodule at `rev`, unmerged, an operation in progress, a
+  submodule in the worktree, `--assume-unchanged`/`--skip-worktree`, something in the way; not
+  journaled), on both backends with integration tests (git 2.30 too) and docs. UI: the commit
+  menu's "Browse the files of this commit" (and "Changed files" | "All files" above the files
+  of the details panel) shows the commit's tree in place of the changed files
+  (`tree.rs`, `view/tree_view.rs`): virtualized rows, folders first, lazy folders (`repo.tree`
+  the first time one opens, kept while the tree is on that commit; stale answers discarded and
+  cancelled), icons for folder/open folder, file, link and submodule (`icons.ttf` rebuilt with
+  four Phosphor glyphs), sizes and the submodule's commit. A file opens read-only in the
+  center (`file.show`): line numbers, the S67 colours in a background job, notices for a binary
+  file, a truncated one (1 MiB), a Git LFS pointer, a link and invalid UTF-8; "Blame", "File
+  history" and "Restore this version…" on it, Esc closes it. "Restore this version…" and
+  "Restore the version before this commit…" (`restore.rs`) in the menu of a commit's changed
+  files (details, stash and backup panels) and of the history's entries: the version before is
+  sent as the first parent's id (the commit the list compares to), at the old path for a
+  rename; off with the reason for a file the commit deleted (this version), added or copied
+  (before), a submodule, a root commit. Flow: `file.restore` without `confirm`, the engine's
+  `ConfirmRequired` text (whether a backup is saved) in a red dialog with Cancel focused and
+  Enter that never restores, then `"confirm": true`; the status bar names the backup and the
+  status is re-read; a refusal stays in the dialog with the engine's reason. The engine exports
+  the `repo.tree`/`file.show`/`file.restore` parameter and result types. Tests: 6 unit tests
+  (`tree_tests.rs`), 4 (`restore_tests.rs`), smoke tests
+  `the_commit_menu_browses_the_files_of_a_commit_and_opens_them_read_only` and
+  `a_file_is_restored_as_in_a_commit_or_before_it_after_the_confirmation`; checked on Xvfb at
+  1200x760 and 760x520, English and Italian (`target/shots/s69-*.png`). `safety-reviewer`
+  review: nothing blocking; fixed: the file is no longer deleted before `git restore` (atomic
+  write of the `cat-file --filters` bytes, temp file and rename), `index.lock` refused before the
+  backup, the plan reads no file into memory (sizes, `hash-object` of the path, streamed
+  comparisons) and runs checkout filters only where an attribute or `core.autocrlf` applies,
+  `core.symlinks=false`/`core.fileMode=false` followed as git does, paths inside `.git` refused
+  (`engine-file-restore-git-dir`), `MemoryBackend` in-the-way check aligned, docs and wording.
+  Re-check of the new write path: one blocker, found by reading and fixed: with the write through
+  `std::fs` instead of `git restore` a name committed elsewhere (`..\..\x.bat`, `C:\x`,
+  `.git::$INDEX_ALLOCATION`, `.g\u{200C}it`) could, on Windows or HFS+, be written outside the
+  repository or into `.git`; now `check_restore_path` ports git's `is_ntfs_dotgit`/`is_hfs_dotgit`
+  and refuses `\`, control characters and (on Windows) `:` on every platform, before any backup,
+  and the backend checks the joined path has only normal components (`engine-file-restore-bad-name`;
+  discard, discard lines, conflict resolution and clean checked: their paths come from the index
+  or from disk, not from a tree). Also fixed: the last check is repeated after the temporary file
+  is written, right before the rename (a slow smudge filter no longer overwrites a save made
+  meanwhile); the stray temporary file after a crash and the attributes a checkout does not keep
+  (setuid/setgid, xattrs, ACLs, hard links) documented in `discard.md`.
+
+### S70 — Bisect
+- [x] **Agent:** `git-engine`, then `egui-ui`; `git-scenarios`; `safety-reviewer`
+- **Goal:** a bisect in progress is only recognised (and everything else refused). Drive it:
+  - `bisect.start {"bad"?: rev (HEAD), "good": [rev, ...] (at least one)}`, `bisect.mark
+    {"mark": "good" | "bad" | "skip", "rev"?: rev (HEAD)}`, `bisect.reset {}` (back to the branch
+    it started from), all `Access::Write` (they move HEAD); `bisect.status {}` (`Read`): `{"good":
+    [id], "bad": id | null, "skipped": [id], "current": id, "remaining": number, "steps": number,
+    "first_bad": id | null, "start": branch or id}`.
+  - Never `--force`: a checkout that would overwrite local changes is git's refusal, shown with
+    "Stash and retry" as for the other checkouts (U68). `start` is refused during any operation
+    in progress; `reset` puts back the starting branch and is refused if git cannot (changes in
+    the way). No journal entries (HEAD is detached on existing commits and `reset` restores it);
+    undo/redo stay refused during the bisect, as today.
+  - Docs in a new `impl-docs/git/bisect.md`, `cli.md`, README.
+  - UI: commit menu "Bisect: start here as bad…" / "…as good…" (dialog with the other end);
+    operation panel during the bisect: "N revisions left (about K steps)", "Good", "Bad", "Skip",
+    "End bisect"; the graph marks good, bad, skipped and the current commit; at the end the
+    first bad commit is selected and shown.
+- **Done when:** integration tests (linear history, a merge, skip, the first bad found, local
+  changes that block a step, reset from a detached start, a bisect started from the terminal
+  read correctly, git 2.30) and on the `MemoryBackend`; UI tests of the panel; `safety-reviewer`
+  review; CI green.
+- **Done:** engine (`c101911`): `bisect.status {}` (`Read`, `null` without a bisect: terms,
+  good, bad, skipped, current, remaining, steps, first_bad, first_bad_among, start, no_checkout,
+  first_parent, paths), `bisect.start {"bad"?, "good": [...]}`, `bisect.mark {"mark", "rev"?}`,
+  `bisect.reset {}` (`Write`, no `confirm`, no journal). Git keeps the bisect (marks through `git
+  bisect`, continuable from the terminal, custom terms included); every step runs in git's
+  no-checkout mode through a temporary `BISECT_HEAD` and the app checks out with the safe
+  checkout of `commit.checkout`: a step that would overwrite local changes is `CheckoutConflict`
+  and the mark is taken back; `stash.push` allowed during a bisect; `reset` saves the bisect's
+  commits nothing else keeps. `MemoryBackend` models it (`bisect_from_terminal`). Docs in
+  `impl-docs/git/bisect.md`, `cli.md`, README; integration tests in `crates/git/tests/bisect.rs`,
+  scenarios (`8124a07`) in `crates/git/tests/bisect_scenarios.rs` (hooks path, submodules,
+  sparse checkout, a deleted start branch, replay, races, 2,000 commits, autocrlf, a non-UTF-8
+  start branch, a `BISECT_HEAD` left by a crash). Fixes from the safety review and the scenarios
+  (engine): `refs/bisect/<bad>` no longer counts as keeping a detached HEAD and a replaced bad
+  commit nothing else keeps is saved before the new bad mark (step result `backups`, additive);
+  a leftover `BISECT_HEAD` is told from `--no-checkout` by `BISECT_LOG`; `BISECT_START` read as
+  bytes (a non-UTF-8 start branch: `reset` refused, nothing changed); the undo of a refused mark
+  is one `update-ref --stdin` transaction; `bisect.reset`'s `head` is HEAD re-read. UI (`crate::bisect`, `view/bisect_view.rs`): commit menu "Bisect: start here
+  as bad…/good…" (dialog with the other end: tags, branches or ids, several good ones; "Refs…"
+  fills it; refusals inline), during a bisect "Bisect: mark as good/bad/skipped" on any commit;
+  the operation panel (in place of the merge banner) reads `bisect.status` once per status:
+  revisions left and steps, the commit to test (a link), "Good", "Bad", "Skip", "End bisect",
+  the terminal's own terms ("“old” (good)") and `--no-checkout`/`--first-parent`/paths; at the
+  end the first bad commit (or the candidates when only skipped ones are left) is selected,
+  "End bisect" alone. The graph marks good, bad, skipped, "to test" and "first bad" as badges
+  before the refs. A step refused for local changes is a failure (`Source::Bisect`) with
+  "Stash…" → "Stash and mark/start/end" (`Route::Bisect`; the retry's check expects the bisect
+  for mark and reset). `merge-terminal-bisect` updated. Unit tests (`bisect_tests.rs`) and view
+  tests (`bisect_view_tests.rs`). Safety re-review fixes: an interrupted step (`interrupted` in
+  `bisect.status`) is checked out by a mark without `rev`, which marks nothing; terms whose refs
+  overlap refused; the UI names every backup of a step. safety-reviewer review: done.
+
+### S71 — Reflog
+- [x] **Agent:** `git-engine`, then `egui-ui`
+- **Goal:** a commit lost outside the app's journal (a reset from the terminal, a deleted
+  branch) can be found only from the terminal. Add `repo.reflog {"ref"?: string (HEAD), "skip"?:
+  number, "limit"?: number (200)}` (`Read`): `[{"selector" (`HEAD@{3}`), "id", "previous",
+  "date", "action" (`commit`, `checkout`, `reset`, `rebase`, `pull`, ...), "message", "subject",
+  "on_a_ref": bool}]` (`git log -g` with a NUL-separated format; a ref without a reflog → empty
+  list). No write command: the entries use `branch.create`, `commit.checkout` and `branch.reset`.
+  - Docs in `impl-docs/git/reading.md`, `cli.md`, README.
+  - UI: View menu → "Reflog…" (of HEAD; a branch's from the branch menu): list with date, action,
+    message, and a mark on the commits no ref holds any more; the selected entry shows the commit
+    details and diff; "Create a branch here…", "Check out this commit", "Reset «branch» to
+    here…".
+- **Done when:** integration tests (commit, checkout, reset, rebase and amend entries, a branch's
+  reflog, no reflog, paging, git 2.30) and on the `MemoryBackend` (which records the same moves);
+  UI tests; CI green.
+- **Done:** engine (`ba6debb`): `repo.reflog {"ref"?, "skip"?, "limit"? (200)}` (`Read`) gives
+  `{"ref", "entries": [{selector, index, id, previous, date, action, message, subject,
+  on_a_ref}], "has_more"}` newest first (an object, for the paging); `action` a stable kebab-case
+  set read from the message (the app's `project: ` prefix dropped); `on_a_ref` with the rev-list
+  rule of `backup.list` (HEAD, the stash and the backups do not count); a ref without a reflog,
+  a tag or an unborn HEAD → empty, an unknown name → `UnknownRev`, a revision → `InvalidParams`.
+  `CliBackend`: `reflog exists`, then `log --walk-reflogs` twice (index and entry time from
+  `%gD`, re-read if the ref moved in between); `MemoryBackend` records per-ref reflogs for every
+  write (`move_branch_outside` stands for the terminal). Docs in `impl-docs/git/reading.md`,
+  `cli.md`, README; integration tests in `crates/git/tests/reflog.rs`. UI: View → "Reflog…"
+  (HEAD's) and "Show reflog" in the menu of a local or remote branch show it in place of the
+  graph, as the backups view (`crate::reflog`, `view/reflog_view.rs`): rows with the action on
+  a badge coloured by group (`tr!("reflog-action")`), the message, date (relative or absolute as
+  the setting), short id, selector and "not on any branch" (warning colour, tooltip: lost at
+  gc) when `on_a_ref` is false; `show_rows`, "Load more" while `has_more`; "Refresh" and every
+  write re-read from the newest as many entries as were loaded, the selection following its
+  entry; Esc and "< Reflog" go back. The selected entry on the right: selector, id, previous,
+  date, then the commit's details and files (diff in the center), and "Create a branch here…"
+  (the branch dialog at the id, `branch.create`), "Check out this commit…" (the detached-HEAD
+  confirmation, `commit.checkout`), "Reset «branch» to here…" (the reset dialog,
+  `branch.reset`; off with the reason on another branch's reflog). Unit tests
+  (`reflog_tests.rs`) and view tests (menu, branch menu, marks, paging, details, the three
+  recoveries, empty reflog).

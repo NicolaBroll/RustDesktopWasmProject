@@ -27,6 +27,8 @@ use project_engine::{Progress, RemoteListEntry, StashEntry};
 use project_i18n::tr;
 
 mod auto_fetch_view;
+mod backup_view;
+mod bisect_view;
 mod branches;
 mod clone_view;
 mod commits;
@@ -40,6 +42,7 @@ mod lfs_view;
 mod open_path_view;
 mod optimize_view;
 mod rebase_view;
+mod reflog_view;
 mod refs;
 mod remotes_view;
 mod reset_view;
@@ -51,10 +54,14 @@ mod sync_view;
 mod tab_strip;
 mod title_bar;
 mod top_bar;
+mod tree_view;
 mod worktree_view;
 
 pub(crate) use auto_fetch_view::auto_fetch_notice;
 use auto_fetch_view::{offline_badge, offline_hint};
+pub(crate) use backup_view::{backup_dialog, backup_panel, backups_view};
+use bisect_view::bisect_items;
+pub(crate) use bisect_view::{bisect_dialog, bisect_panel};
 pub(crate) use branches::branch_dialog;
 pub(crate) use clone_view::clone_dialog;
 use clone_view::create_buttons;
@@ -64,7 +71,7 @@ pub(crate) use confirm::{confirm_amend, confirm_clean, confirm_discard, confirm_
 pub(crate) use conflict_view::conflict_editor;
 pub(crate) use credentials_view::{credential_dialog, credential_field_id};
 use details_view::*;
-pub(crate) use details_view::{details_panel, set_reveal_file};
+pub(crate) use details_view::{FilesUi, details_panel, set_reveal_file};
 use file_view::file_menu_entries;
 pub(crate) use file_view::file_view;
 pub(crate) use file_view::{launch_entries, set_can_launch};
@@ -73,13 +80,14 @@ pub(crate) use lfs_view::{lfs_badge, lfs_notice};
 pub(crate) use open_path_view::open_path_dialog;
 pub(crate) use optimize_view::optimize_notice;
 pub(crate) use rebase_view::rebase_editor;
+pub(crate) use reflog_view::{reflog_panel, reflog_view};
 pub(crate) use refs::refs_panel;
 use refs::*;
 pub(crate) use remotes_view::remote_dialog;
 use remotes_view::*;
 pub(crate) use reset_view::reset_dialog;
 use reset_view::reset_item;
-pub(crate) use settings_view::settings_window;
+pub(crate) use settings_view::{SettingsPages, settings_window};
 pub(crate) use stage_view::stage_panel;
 use stash_view::*;
 pub(crate) use stash_view::{stash_conflicts_notice, stash_dialog, stash_panel};
@@ -95,6 +103,8 @@ use top_bar::*;
 pub(crate) use top_bar::{
     RecentRepo, current_branch, repo_name, status_bar, top_bar, undo_enabled, welcome,
 };
+pub(crate) use tree_view::{restore_dialog, rev_file_view};
+use tree_view::{restore_entries, tree_panel};
 use worktree_view::worktree_section;
 pub(crate) use worktree_view::{confirm_worktree_remove, worktree_dialog};
 
@@ -177,6 +187,29 @@ pub(crate) fn default_enter(ui: &Ui) -> bool {
         )
     };
     free && ui.input(|i| i.events.iter().any(pressed))
+}
+
+/// "Set name and email…" beside an error that says git has no identity for the commit (S65):
+/// it opens the settings on the "Git" section, over whatever is open, which stays as it is.
+/// `primary`: it is the default button of a dialog.
+pub(crate) fn set_identity_button(
+    ui: &mut Ui,
+    primary: bool,
+    actions: &mut Vec<Action>,
+) -> egui::Response {
+    let label = tr!("common-identity-button");
+    let button = if primary {
+        primary_button(ui, label, true)
+    } else {
+        egui::Button::new(label)
+    };
+    let response = ui
+        .add(button)
+        .on_hover_text(tr!("common-identity-button-help"));
+    if response.clicked() {
+        actions.push(Action::Settings(crate::settings::Action::SetIdentity));
+    }
+    response
 }
 
 /// When an entry that writes is disabled because it is waiting: the reason.

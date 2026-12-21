@@ -148,7 +148,7 @@ impl CliBackend {
     }
 
     /// The common git directory (shared by all worktrees), absolute.
-    fn common_dir(&self) -> Result<PathBuf, EngineError> {
+    pub(super) fn common_dir(&self) -> Result<PathBuf, EngineError> {
         let out = self.run(&["rev-parse", "--git-common-dir"])?;
         Ok(self.workdir.join(path_from_output(&out)))
     }

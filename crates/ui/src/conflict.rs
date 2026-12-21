@@ -14,6 +14,7 @@
 //!   `StaleDiff` (the file changed after reading) rereads the file.
 
 use crate::running::Running;
+use crate::syntax::Colours;
 use crate::{Done, Request, Tab, params};
 use crate::{ErrorKind, Ticket};
 use project_domain::{
@@ -130,6 +131,8 @@ pub struct Loaded {
     pub base: Column,
     pub ours: Column,
     pub theirs: Column,
+    /// The code colours of `base`, `ours` and `theirs` (S67), filled off the UI thread.
+    pub colours: [Colours; 3],
     /// The labels of the markers of the file read (`<<<<<<< HEAD`, `>>>>>>> feature`), if any.
     pub ours_label: Option<String>,
     pub theirs_label: Option<String>,
@@ -161,10 +164,19 @@ impl Loaded {
         };
         let ours_label = label(|b| &b.ours_label);
         let theirs_label = label(|b| &b.theirs_label);
+        let base = Column::of(shown.base.as_ref());
+        let ours = Column::of(shown.ours.as_ref());
+        let theirs = Column::of(shown.theirs.as_ref());
+        let name = shown.path.to_string_lossy();
+        let colours = [&base, &ours, &theirs].map(|column| match column {
+            Column::Text(lines) => Colours::of_file(&name, lines.iter().cloned()),
+            Column::Missing | Column::Binary(_) => Colours::default(),
+        });
         Self {
-            base: Column::of(shown.base.as_ref()),
-            ours: Column::of(shown.ours.as_ref()),
-            theirs: Column::of(shown.theirs.as_ref()),
+            base,
+            ours,
+            theirs,
+            colours,
             ours_label,
             theirs_label,
             result,

@@ -73,6 +73,7 @@ fn push_keeps_refs_stash_on_the_top_and_drop_backs_it_up() {
             command: "stash.apply",
             id: b.id,
             restore_index: true,
+            backup: false,
         })
         .unwrap();
     assert!(applied.conflicts.is_empty());
@@ -92,6 +93,7 @@ fn set_stash_is_a_stash_without_files() {
         command: "stash.apply",
         id: head,
         restore_index: false,
+        backup: false,
     })
     .unwrap();
     assert_eq!(repo.status().unwrap(), before);

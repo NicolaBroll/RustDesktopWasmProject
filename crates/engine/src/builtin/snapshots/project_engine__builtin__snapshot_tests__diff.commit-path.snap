@@ -82,5 +82,9 @@ expression: out
       "old_path": "src/lib.rs",
       "similarity": null
     }
-  ]
+  ],
+  "options": {
+    "context": 3,
+    "whitespace": "show"
+  }
 }

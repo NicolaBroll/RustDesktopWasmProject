@@ -6,6 +6,91 @@ All notable changes to BinariGit. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-21
+
+Reading diffs, recovery and investigation. Diffs can ignore whitespace and show more context,
+and the code is coloured by language; every backup the app saved can be listed, recovered and
+cleaned up; the files of any commit can be browsed, viewed and restored; the reflog brings back
+commits lost outside the app; bisect finds the commit that introduced a problem. The git name
+and email can be set from the settings.
+
+### Added
+
+- Git identity: Settings → "Git" sets the name and email of the commits, for all repositories
+  or only for the open one, and says where the value in use comes from (also when an
+  environment variable overrides it). A commit, merge, cherry-pick, revert, rebase, stash or
+  annotated tag that fails because no identity is set offers "Set name and email…"; the commit
+  message is kept. New commands `config.identity` and `config.set_identity`.
+- Bisect: find the commit that introduced a problem. In the graph's commit menu, "Bisect: start
+  here as bad…" (or "…as good…") asks for the other end (a tag, branch or commit id); the app
+  then checks out the commits in between one at a time, and the panel under the toolbar says how
+  many revisions are left (about how many steps) with "Good", "Bad", "Skip" and "End bisect".
+  The graph marks the good, bad and skipped commits and the one to test; at the end the first bad
+  commit is selected, and "End bisect" goes back to the branch the bisect started from. A bisect
+  started from the terminal is shown and continued, with its own terms. A step that would
+  overwrite local changes is refused, with "Stash…" to set them aside and go on.
+- Diff options, in the "⋯" menu of the diff bar: "Ignore whitespace changes" and "Ignore all
+  whitespace" hide the lines that changed only in their spaces (a re-indented file is readable
+  again), and the context around each change can be 3, 10 or 25 lines or the whole file. The
+  choice is kept between launches and applies to every diff. While whitespace is ignored the
+  bar says "Whitespace ignored" and hunks and lines cannot be staged, unstaged or discarded:
+  the buttons say to show whitespace first. `diff.worktree`, `diff.index`, `diff.commit` and
+  `diff.range` take `"whitespace"` and `"context"`; `index.stage_lines`, `index.unstage_lines`
+  and `worktree.discard_lines` take the `"context"` of the diff the lines were chosen in.
+- Code colours: diffs (unified and side by side), blame and the three versions of the conflict
+  editor colour the code by the language of the file name (keywords, strings, comments,
+  constants, functions, types), in colours that read on the added and removed lines in both
+  themes. Colouring runs in the background: rows appear plain and take their colours a moment
+  later; very large files and very long lines stay plain. Settings → General → "Colour the code
+  in diffs" turns it off. In the dark theme the changed words of a line are a little less
+  bright, so their text reads better.
+- Backups: File → "Backups…" lists the copies the app saved before an operation that could
+  lose work (amend, discard, undo, a deleted branch, a pull, a rebase...), newest first, with
+  what saved them, when, and whether a branch already holds the commit. The selected one shows
+  its commit and files; "Create a branch here…" recovers it, "Apply to the working tree…" puts
+  back discarded changes or a dropped stash, and "Delete…" / "Delete those older than 30 days…"
+  clean up after a confirmation that says what is lost for good (backups that Undo or Redo may
+  still need are kept). New commands `backup.list` and `backup.delete`; `stash.apply` takes
+  `"rev"`, the id of a stash-shaped backup.
+- Files of a commit: "Browse the files of this commit" in the commit menu (or "All files" above
+  the changed files) shows every file of the commit as a tree in the details panel; a file
+  opens read-only with line numbers and code colours (binary files, files over 1 MiB and Git LFS
+  pointers say so), with "Blame" and "File history" on it. "Restore this version…" and "Restore
+  the version before this commit…", in the menu of a commit's files and of a file's history,
+  write that version of the file in the working tree (the index does not change) after a
+  confirmation that says whether local changes are first saved in a backup. New commands
+  `repo.tree`, `file.show` and `file.restore`.
+- Reflog: View → "Reflog…" lists every position HEAD took, newest first, also those set from
+  the terminal or by other tools (a `git reset --hard`, a deleted branch); "Show reflog" in a
+  branch's menu shows that branch's. Each entry has what moved the ref (commit, reset,
+  checkout, rebase...), its message, when, and a "not on any branch" mark on commits no branch,
+  tag or remote branch holds any more, which git's garbage collection would remove. The
+  selected entry shows its commit and files; "Create a branch here…", "Check out this commit…"
+  and "Reset «branch» to here…" bring it back. "Load more" reads older entries. New command
+  `repo.reflog`.
+
+### Packages
+
+- Linux: `BinariGit-0.13.0-x86_64.AppImage` (Ubuntu 22.04 or newer, glibc 2.35) and
+  `BinariGit-0.13.0-x86_64.AppImage.zsync` for the updaters.
+- Windows: `BinariGit-0.13.0-x86_64.msi` and `BinariGit-0.13.0-x86_64-windows.zip` (Windows 10 or
+  newer, OpenGL 2).
+- `SHA256SUMS.txt` to verify the downloads (`packaging/README.md`).
+
+### Known limitations
+
+- The Windows MSI and zip are cross-compiled and have not been tested on a Windows PC yet; they
+  are not signed, so SmartScreen warns on first start.
+- The ssh passphrase and host-key prompts need OpenSSH 8.4 or newer.
+- The credential prompt of a Git LFS server has not been tested against a real server.
+- No macOS build.
+- "Stash and pull" is not offered when a fast-forward pull is refused because it would overwrite
+  local changes or untracked files: stash by hand, then pull.
+- A bisect is best carried on in one place: a `git bisect` typed in the terminal in the second
+  the app takes for a step can interleave with it. A bisect started from a branch whose name is
+  not valid UTF-8 cannot be ended from the app (`git bisect reset` in the terminal).
+- Screen readers are not supported.
+
 ## [0.12.0] - 2026-11-19
 
 Errors, keyboard and readability. An error that answers a command is a dialog that takes the
@@ -607,7 +692,8 @@ system `git`, which must be installed (Git for Windows on Windows).
 - Edits to worktree files appear when the window regains focus (the refs and the index are
   watched).
 
-[Unreleased]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/NicolaBroll/RustDesktopWasmProject/compare/v0.10.0...v0.10.1

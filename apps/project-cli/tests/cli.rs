@@ -152,10 +152,88 @@ fn run_diff_commands() {
     assert_eq!(added["kind"], "Added");
     assert_eq!(added["content"], "line 3");
     assert_eq!(added["new_line"], 3);
-    assert_eq!(lines[1], json!({ "files": [] }));
+    let defaults = json!({ "whitespace": "show", "context": 3 });
+    assert_eq!(lines[1], json!({ "files": [], "options": defaults }));
     let hunk = &lines[2]["files"][0]["hunks"][0];
     assert_eq!(hunk["old_start"], 1);
     assert_eq!(hunk["new_count"], 2);
+    for line in &lines {
+        assert_eq!(line["options"], defaults);
+        assert_eq!(line.get("partial"), None);
+    }
+}
+
+/// The diff options (S66): context, whitespace ignored (no digest, `partial: false`), and the
+/// line commands with the context of the diff seen; whitespace ignored is refused there.
+#[test]
+fn run_diff_options_and_lines_with_context() {
+    let repo = temp_repo(9);
+    let text: String = (1..=9).map(|n| format!("line {n}\n")).collect();
+    let changed = text
+        .replace("line 2\n", "  line 2\n")
+        .replace("line 8\n", "line 8\nnew\n");
+    std::fs::write(repo.path().join("a.txt"), &changed).unwrap();
+    let run = |cmd: String| {
+        let output = cli()
+            .args(["--repo", path_str(repo.path()), "run", "--cmd", &cmd])
+            .output()
+            .unwrap();
+        (output.status.success(), json_lines(&output.stdout), output)
+    };
+
+    let (ok, lines, output) =
+        run(r#"diff.worktree={"whitespace":"ignore_all","context":0}"#.into());
+    assert!(ok, "{output:?}");
+    assert_eq!(
+        lines[0]["options"],
+        json!({ "whitespace": "ignore_all", "context": 0 })
+    );
+    assert_eq!(lines[0]["partial"], false);
+    let file = &lines[0]["files"][0];
+    assert_eq!(file.get("digest"), None, "{file}");
+    // Only the added line: the reindented one is hidden, and there is no context.
+    let hunks = file["hunks"].as_array().unwrap();
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0]["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(hunks[0]["lines"][0]["content"], "new");
+
+    let (ok, _, output) = run(r#"diff.worktree={"context":100001}"#.into());
+    assert!(!ok, "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("100000"), "{stderr}");
+
+    // Lines chosen on the zero-context diff, staged with its digest and context.
+    let (ok, lines, output) = run(r#"diff.worktree={"path":"a.txt","context":0}"#.into());
+    assert!(ok, "{output:?}");
+    assert_eq!(lines[0]["files"][0]["hunks"].as_array().unwrap().len(), 2);
+    let digest = lines[0]["files"][0]["digest"].as_str().unwrap().to_owned();
+    let params = json!({ "path": "a.txt", "lines": [{ "new": 9 }], "digest": digest });
+    // Without the context the digest is not the one of the diff the command rereads.
+    let (ok, _, output) = run(format!("index.stage_lines={params}"));
+    assert!(!ok, "{output:?}");
+    let mut refused = params.clone();
+    refused["context"] = json!(0);
+    refused["whitespace"] = json!("ignore_change");
+    let (ok, _, output) = run(format!("index.stage_lines={refused}"));
+    assert!(!ok, "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("whitespace ignored"), "{stderr}");
+    let mut with_context = params;
+    with_context["context"] = json!(0);
+    with_context["whitespace"] = json!("show");
+    let (ok, _, output) = run(format!("index.stage_lines={with_context}"));
+    assert!(ok, "{output:?}");
+    let staged = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["show", ":a.txt"])
+        .envs(GIT_ENV.iter().copied())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&staged.stdout),
+        text.replace("line 8\n", "line 8\nnew\n")
+    );
 }
 
 #[test]
@@ -428,6 +506,77 @@ fn run_without_a_repo_fails() {
     assert!(!output.status.success());
 }
 
+/// The identity commands work without `--repo`, on the global file of the user: here a
+/// temporary `HOME` (and no `GIT_CONFIG_GLOBAL`, so the same holds with git 2.30), never the
+/// real one.
+#[test]
+fn run_identity_without_a_repo_and_local_with_one() {
+    let home = tempfile::tempdir().unwrap();
+    let cli = || {
+        let mut cmd = cli();
+        cmd.env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("EMAIL")
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("xdg"));
+        cmd
+    };
+    let set_global =
+        r#"config.set_identity={"scope":"global","name":"Glob Al","email":"glob@example.com"}"#;
+    let output = cli()
+        .args(["run", "--cmd", "config.identity", "--cmd", set_global])
+        .args(["--cmd", "config.identity"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let lines = json_lines(&output.stdout);
+    assert_eq!(lines[0]["global"], json!({"name": null, "email": null}));
+    assert_eq!(lines[0]["local"], json!({"name": null, "email": null}));
+    // The environment of the tests gives git an author and a committer: listed.
+    assert_eq!(
+        lines[0]["env"],
+        json!([
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL"
+        ])
+    );
+    assert_eq!(lines[1]["changed"], true);
+    assert_eq!(lines[1]["previous"], json!({"name": null, "email": null}));
+    assert_eq!(
+        lines[2]["name"],
+        json!({"value": "Glob Al", "scope": "global"})
+    );
+    let written = std::fs::read_to_string(home.path().join(".gitconfig")).unwrap();
+    assert!(written.contains("name = Glob Al"), "{written}");
+
+    // Local needs `--repo`.
+    let set_local = r#"config.set_identity={"scope":"local","name":"Loc"}"#;
+    let output = cli().args(["run", "--cmd", set_local]).output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no repository is open"), "{stderr}");
+
+    let repo = temp_repo(1);
+    let output = cli()
+        .args(["--repo", path_str(repo.path()), "run", "--cmd", set_local])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let lines = json_lines(&output.stdout);
+    assert_eq!(lines[0]["name"], json!({"value": "Loc", "scope": "local"}));
+    assert_eq!(
+        lines[0]["email"],
+        json!({"value": "glob@example.com", "scope": "global"})
+    );
+    assert_eq!(lines[0]["previous"], json!({"name": null, "email": null}));
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".gitconfig")).unwrap(),
+        written,
+        "the global file is untouched by a local write"
+    );
+}
+
 #[test]
 fn commands_lists_the_catalog() {
     let output = cli().arg("commands").output().unwrap();
@@ -439,6 +588,12 @@ fn commands_lists_the_catalog() {
     assert_eq!(
         ids,
         [
+            "backup.delete",
+            "backup.list",
+            "bisect.mark",
+            "bisect.reset",
+            "bisect.start",
+            "bisect.status",
             "branch.checkout",
             "branch.create",
             "branch.delete",
@@ -453,6 +608,8 @@ fn commands_lists_the_catalog() {
             "commit.create",
             "commit.revert",
             "commit.show",
+            "config.identity",
+            "config.set_identity",
             "conflict.resolve",
             "conflict.show",
             "diff.commit",
@@ -464,6 +621,8 @@ fn commands_lists_the_catalog() {
             "edit.undo",
             "file.blame",
             "file.log",
+            "file.restore",
+            "file.show",
             "index.stage",
             "index.stage_lines",
             "index.unstage",
@@ -494,9 +653,11 @@ fn commands_lists_the_catalog() {
             "repo.open",
             "repo.operation",
             "repo.optimize",
+            "repo.reflog",
             "repo.refs",
             "repo.search",
             "repo.status",
+            "repo.tree",
             "revert.abort",
             "revert.continue",
             "stash.apply",
@@ -526,6 +687,10 @@ fn commands_lists_the_catalog() {
     assert_eq!(
         marked,
         [
+            "backup.delete",
+            "bisect.mark",
+            "bisect.reset",
+            "bisect.start",
             "branch.checkout",
             "branch.create",
             "branch.delete",
@@ -538,9 +703,11 @@ fn commands_lists_the_catalog() {
             "commit.cherry_pick",
             "commit.create",
             "commit.revert",
+            "config.set_identity",
             "conflict.resolve",
             "edit.redo",
             "edit.undo",
+            "file.restore",
             "index.stage",
             "index.stage_lines",
             "index.unstage",

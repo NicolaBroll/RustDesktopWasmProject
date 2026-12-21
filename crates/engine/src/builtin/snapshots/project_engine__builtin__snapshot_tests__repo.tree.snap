@@ -1,0 +1,65 @@
+---
+source: crates/engine/src/builtin/snapshot_tests.rs
+expression: out
+---
+{
+  "entries": [
+    {
+      "kind": "dir",
+      "mode": 16384,
+      "name": "bin",
+      "oid": "b5cd69e2928078e8b2da4c41ae9fd633e05f7366",
+      "path": "src/bin"
+    },
+    {
+      "kind": "file",
+      "mode": 33188,
+      "name": "graph.rs",
+      "oid": "617f9835d8eaea7a839144bbf33efee2c872f52d",
+      "path": "src/graph.rs",
+      "size": 123
+    },
+    {
+      "kind": "file",
+      "mode": 33188,
+      "name": "lib.rs",
+      "oid": "e9c0628467d997c984596f4235c6a7eb0159b975",
+      "path": "src/lib.rs",
+      "size": 201
+    },
+    {
+      "kind": "file",
+      "mode": 33188,
+      "name": "log.rs",
+      "oid": "aec40a284eb4532347bc9cac38734d0bb85d06b3",
+      "path": "src/log.rs",
+      "size": 90
+    },
+    {
+      "kind": "file",
+      "mode": 33188,
+      "name": "panel.rs",
+      "oid": "436a18cf50168a6ff934e0e36b74cd0b64e17510",
+      "path": "src/panel.rs",
+      "size": 97
+    },
+    {
+      "kind": "file",
+      "mode": 33188,
+      "name": "refs.rs",
+      "oid": "8fd2df86fb173b962e8d1b3480200c0b3b7a414d",
+      "path": "src/refs.rs",
+      "size": 94
+    },
+    {
+      "kind": "file",
+      "mode": 33188,
+      "name": "status.rs",
+      "oid": "01d71085a43eb0d4f39c1ef1fa880946b21dad90",
+      "path": "src/status.rs",
+      "size": 99
+    }
+  ],
+  "path": "src",
+  "rev": "943ff9fc99de8f03f080aa269da8a4573c17d7d7"
+}

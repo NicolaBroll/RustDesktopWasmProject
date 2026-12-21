@@ -153,7 +153,11 @@ impl StashPush {
 /// with `include_untracked` the untracked ones). Errors [`EngineError::NotAllowed`], nothing changes.
 pub fn check_stash_push(status: &Status, request: &StashPush) -> Result<(), EngineError> {
     const ID: &str = "stash.push";
-    check_no_operation(ID, msg!("engine-busy-stash-push"), status.operation)?;
+    // During a bisect the stash is what lets a step go on ("Stash and retry", S70): the bisect
+    // does not depend on the worktree, and git allows it too.
+    if status.operation != Some(project_domain::Operation::Bisect) {
+        check_no_operation(ID, msg!("engine-busy-stash-push"), status.operation)?;
+    }
     if status.head.target().is_none() {
         return Err(EngineError::NotAllowed(msg!("engine-stash-unborn")));
     }
@@ -279,8 +283,12 @@ pub fn stash_blocked(command: &str, stash: &str, files: &[String]) -> EngineErro
 pub struct StashApply {
     /// The command, for messages (`stash.apply`, `stash.pop`, `edit.undo`).
     pub command: &'static str,
-    /// The stash to apply: it must still be in the list.
+    /// The stash to apply: it must still be in the list (unless `backup`).
     pub id: Oid,
+    /// `id` is a backup shaped like a stash (`stash.apply {"rev"}`), not an entry of the list:
+    /// the backend reads its parents and refuses a commit that is not shaped like one
+    /// ([`stash_shaped`](crate::stash_shaped)); the checks before git are the same.
+    pub backup: bool,
     /// Also restores the split between staged and unstaged (`--index`); without it, everything comes back unstaged,
     /// except new files, which git leaves staged.
     pub restore_index: bool,
@@ -370,6 +378,7 @@ pub fn pop_stash(
         command,
         id,
         restore_index,
+        backup: false,
     })?;
     if !applied.conflicts.is_empty() {
         return Ok(StashPopped {

@@ -2,8 +2,8 @@
 //! The backends save the index backup before writing ([`GitIndex::stage`](crate::GitIndex::stage),
 //! [`GitIndex::apply_lines`](crate::GitIndex::apply_lines)); contract in `impl-docs/git/stage.md`.
 
-use super::{Out, check_path, check_path_list, to_json};
-use crate::{EngineError, GitBackend, LineSelection, Session};
+use super::{Out, check_line_options, check_path, check_path_list, to_json};
+use crate::{DiffWhitespace, EngineError, GitBackend, LineSelection, Session};
 use project_domain::{LineRef, PatchDirection, RepoPath, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,14 @@ pub struct IndexLinesParams {
     /// The digest of the file in the diff seen (`diff.worktree` to stage, `diff.index` to
     /// unstage).
     pub digest: String,
+    /// The context lines of the diff seen (`"context"` of `diff.worktree`/`diff.index`):
+    /// default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    /// How the diff seen treated whitespace: only `"show"` (the default) is accepted, lines of a
+    /// diff with whitespace ignored cannot be staged or unstaged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whitespace: Option<DiffWhitespace>,
 }
 
 /// The `lines` of file `path` staged or unstaged, with the diff seen identified by
@@ -84,9 +92,12 @@ fn index_lines(
         path,
         lines,
         digest,
+        context,
+        whitespace,
     }: IndexLinesParams,
 ) -> Out {
     let path = check_path(id, path)?;
+    let context = check_line_options(id, whitespace, context)?;
     if lines.is_empty() {
         return Err(EngineError::InvalidParams {
             id,
@@ -99,6 +110,7 @@ fn index_lines(
         lines,
         digest,
         direction,
+        context,
     })?;
     Ok(to_json(IndexWriteResult {
         status: repo.status()?,

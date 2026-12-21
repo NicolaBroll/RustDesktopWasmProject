@@ -57,7 +57,7 @@ fn lane_name<'a>(label: &'a RefLabel, remotes: &[String]) -> Option<&'a str> {
                 })
                 .unwrap_or(&label.text),
         ),
-        LabelKind::Head | LabelKind::Tag | LabelKind::Stash => None,
+        LabelKind::Head | LabelKind::Tag | LabelKind::Stash | LabelKind::Bisect(_) => None,
     }
 }
 
@@ -241,6 +241,20 @@ pub enum LabelKind {
     Tag,
     /// A stash, on the commit it was created on (its base).
     Stash,
+    /// A mark of the bisect in progress (S70).
+    Bisect(BisectBadge),
+}
+
+/// What the bisect in progress says of a commit, for its badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BisectBadge {
+    Good,
+    Bad,
+    Skip,
+    /// The commit to test now.
+    Current,
+    /// The first bad commit, found.
+    FirstBad,
 }
 
 /// A label to show on a commit's row.
@@ -310,6 +324,28 @@ pub fn add_stash_labels<'a>(
             kind: LabelKind::Stash,
             text: name.to_owned(),
         });
+    }
+}
+
+/// The marks of the bisect in progress (`marks`: commit, badge, text), before the other labels
+/// of their commit: the row shows them even when its refs collapse into `+N`.
+pub fn add_bisect_labels(
+    labels: &mut HashMap<Oid, Vec<RefLabel>>,
+    marks: impl IntoIterator<Item = (Oid, BisectBadge, String)>,
+) {
+    for (id, badge, text) in marks {
+        let row = labels.entry(id).or_default();
+        let at = row
+            .iter()
+            .take_while(|l| matches!(l.kind, LabelKind::Bisect(_)))
+            .count();
+        row.insert(
+            at,
+            RefLabel {
+                kind: LabelKind::Bisect(badge),
+                text,
+            },
+        );
     }
 }
 

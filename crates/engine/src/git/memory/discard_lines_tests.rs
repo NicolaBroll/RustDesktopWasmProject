@@ -28,6 +28,7 @@ fn selection(
         path: p(path),
         lines: pick(&f),
         digest: file_digest(&f),
+        context: 3,
     }
 }
 
@@ -165,6 +166,7 @@ fn refusals_change_nothing() {
             path: p(path),
             lines: vec![LineRef::New(1)],
             digest: "0".repeat(32),
+            context: 3,
         };
         assert!(matches!(check(sel, path), EngineError::NotAllowed(_)));
     }

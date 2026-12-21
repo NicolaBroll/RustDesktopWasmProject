@@ -45,3 +45,5 @@ engine-stash-kept-conflicts = lo stash `{ $name }` resta nell'elenco perché ci 
 engine-stash-list-unexpected = dopo `{ $command }` l'elenco degli stash non è quello atteso (un altro processo lo ha cambiato?): rileggerlo; lo stash eliminato è in `{ $backup }`
 engine-stash-list-unexpected-no-backup = dopo `{ $command }` l'elenco degli stash non è quello atteso (un altro processo lo ha cambiato?): rileggerlo; lo stash eliminato è fra i backup
 engine-stash-list-unreadable-after = dopo `{ $command }` gli stash non si rileggono ({ $error })
+engine-stash-rev-alone = `rev` vale solo per `stash.apply` (non per `{ $command }` quando è `stash.pop`), e senza `index` né `expected`: indica un backup, non uno stash della lista
+engine-stash-not-stash-like = `{ $command }`: { $id } non ha la forma di uno stash (genitori HEAD e il commit dell'indice, a scelta i file non tracciati): non si può applicare come tale, niente modificato. Lo si può guardare con `diff.commit` o creandoci sopra un branch
